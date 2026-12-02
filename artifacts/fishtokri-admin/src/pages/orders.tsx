@@ -205,10 +205,14 @@ function FtwPaymentCountdown({ order, mongoServerNow }: { order: any; mongoServe
   const displayTime = remainingMs === null
     ? "—"
     : `${Math.floor(remainingMs / 60000)}:${String(Math.floor((remainingMs % 60000) / 1000)).padStart(2, "0")}`;
+  const paymentFailed = String(order?.paymentStatus ?? "").trim().toLowerCase() === "failed";
+  const statusText = remainingMs === 0
+    ? paymentFailed ? "Payment failed · cleanup due" : "Payment window expired"
+    : paymentFailed ? `Payment failed · cleanup in ${displayTime}` : `Awaiting UPI · ${displayTime}`;
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700" aria-live="off">
+    <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${paymentFailed ? "text-red-600" : "text-amber-700"}`} aria-live="off">
       <Clock className="w-3 h-3" />
-      {remainingMs === 0 ? "Payment window expired" : `Awaiting UPI · ${displayTime}`}
+      {statusText}
     </span>
   );
 }
@@ -3495,11 +3499,9 @@ export default function Orders() {
                         {o.orderId && (
                           <p className="text-[10px] font-mono font-bold text-[#364F9F] mt-0.5">{o.orderId}</p>
                         )}
-                        {isFtwPaymentOnHold(o) && (
+                        {!o.isDeleted && isFtwPaymentOnHold(o) && (
                           <div className="mt-1.5">
-                            {String(o.paymentStatus ?? "").trim().toLowerCase() === "pending"
-                              ? <FtwPaymentCountdown order={o} mongoServerNow={mongoServerNow} />
-                              : <span className="text-[11px] font-semibold text-red-600">Payment failed · cleaning up</span>}
+                            <FtwPaymentCountdown order={o} mongoServerNow={mongoServerNow} />
                           </div>
                         )}
                       </td>
@@ -5943,14 +5945,12 @@ export default function Orders() {
                   <div className="space-y-3">
                     {isFtwPaymentOnHold(selectedOrder) && (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 space-y-1">
-                        {String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "pending" ? (
-                          <>
-                            <p className="text-sm font-bold text-amber-800">FTW payment is pending. Order actions are on hold.</p>
-                            <FtwPaymentCountdown order={selectedOrder} mongoServerNow={mongoServerNow} />
-                          </>
-                        ) : (
-                          <p className="text-sm font-bold text-red-700">FTW payment failed. The order will be moved to Deleted and inventory restored.</p>
-                        )}
+                        <p className={`text-sm font-bold ${String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "failed" ? "text-red-700" : "text-amber-800"}`}>
+                          {String(selectedOrder.paymentStatus ?? "").trim().toLowerCase() === "failed"
+                            ? "FTW payment failed. Cleanup and wallet refund are scheduled when the timer expires."
+                            : "FTW payment is pending. Order actions are on hold."}
+                        </p>
+                        <FtwPaymentCountdown order={selectedOrder} mongoServerNow={mongoServerNow} />
                       </div>
                     )}
                     {(() => {
