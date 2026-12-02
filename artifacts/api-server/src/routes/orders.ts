@@ -19,7 +19,6 @@ import {
   ensureFtwPaymentExpiryDates,
   isFtwOrder,
   isFtwPaymentOnHold,
-  cleanupFailedFtwPaymentOrder,
 } from "../services/ftw-order-lifecycle.js";
 import { canAcceptFtwSettlement } from "../services/ftw-order-lifecycle-policy.mjs";
 import {
@@ -2351,19 +2350,7 @@ router.put("/:id", async (req: ScopedRequest, res) => {
       }
     }
 
-    let responseOrder: any = result;
-    if (failedFtwPaymentSignal) {
-      try {
-        await cleanupFailedFtwPaymentOrder(String(oid));
-        responseOrder = await conn.db.collection(COLLECTION).findOne({ _id: oid }) ?? result;
-      } catch (e) {
-        req.log.error(
-          { err: e, orderId: (result as any).orderId },
-          "Failed to immediately clean up FTW payment failure",
-        );
-      }
-    }
-    res.json({ order: responseOrder });
+    res.json({ order: result });
 
     // --- WhatsApp notifications (fire-and-forget, never blocks the response) ---
     if (status !== undefined && String(status) !== String(prev.status ?? "")) {

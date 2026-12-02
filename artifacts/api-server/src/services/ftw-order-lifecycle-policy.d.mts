@@ -2,6 +2,9 @@ export const FTW_PAYMENT_TIMEOUT_MINUTES: number;
 export const FTW_ORDER_ID_FILTER: { $regex: string; $options: string };
 export const FTW_PENDING_FILTER: RegExp;
 export const FTW_FAILED_FILTER: RegExp;
+export const FTW_UNSETTLED_PAYMENT_FILTER: {
+  $in: RegExp[];
+};
 export function buildFtwPaymentExpiryBackfillFilter(): Record<string, unknown>;
 export function buildFtwPaymentExpiryExtensionFilter(): Record<string, unknown>;
 export function buildFtwPaymentExpiryPipeline(): unknown[];

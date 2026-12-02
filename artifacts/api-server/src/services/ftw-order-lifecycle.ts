@@ -11,6 +11,7 @@ import {
   buildFtwPaymentExpiryExtensionFilter,
   buildFtwPaymentExpiryPipeline,
   FTW_PAYMENT_TIMEOUT_MINUTES,
+  FTW_FAILED_FILTER,
   FTW_PENDING_FILTER,
 } from "./ftw-order-lifecycle-policy.mjs";
 
@@ -29,8 +30,8 @@ export function isFtwPaymentOnHold(order: any): boolean {
 }
 
 /**
- * Persist one absolute ten-minute payment window for pending FTW orders.
- * Explicit payment failures are cleaned up immediately and do not use this window.
+ * Persist one absolute ten-minute payment window for pending and failed FTW
+ * orders. Both states are cleaned up only after this window expires.
  */
 export async function ensureFtwPaymentExpiryDates(ordersCollection: any): Promise<void> {
   const expiryPipeline = buildFtwPaymentExpiryPipeline();
@@ -51,7 +52,7 @@ async function softDeleteFtwPaymentOrder(
 ): Promise<boolean> {
   const filter = {
     ...(reason === "payment_failed"
-      ? buildFailedFtwPaymentFilter()
+      ? buildExpiredFtwPaymentFilter(FTW_FAILED_FILTER)
       : buildExpiredFtwPaymentFilter(FTW_PENDING_FILTER)),
     _id: candidate._id,
   };
@@ -103,31 +104,6 @@ async function softDeleteFtwPaymentOrder(
     "FTW payment order moved to Deleted",
   );
   return true;
-}
-
-export async function cleanupFailedFtwPaymentOrder(orderId: string): Promise<boolean> {
-  if (!mongoose.isValidObjectId(orderId)) return false;
-  const conn = await getSubHubDbConnection("orders");
-  if (!conn.db) throw new Error("Orders database connection is unavailable");
-  const orders = conn.db.collection("orders");
-  const candidate = await orders.findOne(
-    { ...buildFailedFtwPaymentFilter(), _id: new mongoose.Types.ObjectId(orderId) },
-    {
-      projection: {
-        _id: 1,
-        orderId: 1,
-        customerId: 1,
-        payments: 1,
-        walletUsed: 1,
-        inventoryDeducted: 1,
-        subHubId: 1,
-        subHubName: 1,
-        items: 1,
-      },
-    },
-  );
-  if (!candidate) return false;
-  return softDeleteFtwPaymentOrder(orders, candidate, "payment_failed");
 }
 
 async function refundDeletedFtwWalletOrder(
@@ -246,8 +222,8 @@ async function refundDeletedFtwWalletOrder(
 }
 
 /**
- * Server-side lifecycle sweep. Pending payment expiry is evaluated against
- * MongoDB's clock; explicit failed payments are deleted without waiting.
+ * Server-side lifecycle sweep. Pending and failed payment expiry is evaluated
+ * against MongoDB's clock.
  */
 export async function runFtwPaymentLifecycleSweep(): Promise<void> {
   try {
