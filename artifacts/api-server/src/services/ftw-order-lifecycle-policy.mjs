@@ -1,4 +1,4 @@
-export const FTW_PAYMENT_TIMEOUT_MINUTES = 7;
+export const FTW_PAYMENT_TIMEOUT_MINUTES = 10;
 
 export const FTW_ORDER_ID_FILTER = { $regex: "^#*FTW", $options: "i" };
 export const FTW_PENDING_FILTER = /^pending$/i;

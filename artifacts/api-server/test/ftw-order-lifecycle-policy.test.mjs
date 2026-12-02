@@ -13,11 +13,11 @@ import {
 } from "../src/services/ftw-order-lifecycle-policy.mjs";
 
 const createdAt = new Date("2026-10-28T09:02:24.490Z");
-const expiresAt = new Date(createdAt.getTime() + 7 * 60 * 1000);
+const expiresAt = new Date(createdAt.getTime() + 10 * 60 * 1000);
 
-test("FTW payment window is seven minutes from order creation", () => {
-  assert.equal(FTW_PAYMENT_TIMEOUT_MINUTES, 7);
-  assert.equal(expiresAt.toISOString(), "2026-10-28T09:09:24.490Z");
+test("FTW payment window is ten minutes from order creation", () => {
+  assert.equal(FTW_PAYMENT_TIMEOUT_MINUTES, 10);
+  assert.equal(expiresAt.toISOString(), "2026-10-28T09:12:24.490Z");
 });
 
 test("pending FTW payment accepts settlement only within the payment window", () => {
@@ -57,7 +57,7 @@ test("failed FTW payments are immediately eligible for cleanup without an expiry
   assert.equal(filter.paymentExpiresAt, undefined);
 });
 
-test("pending-payment cleanup remains gated by the seven-minute expiry", () => {
+test("pending-payment cleanup remains gated by the ten-minute expiry", () => {
   const pendingFilter = buildExpiredFtwPaymentFilter(FTW_PENDING_FILTER);
 
   assert.deepEqual(pendingFilter.paymentExpiresAt, { $type: "date" });
@@ -71,12 +71,12 @@ test("expiry is backfilled only for pending FTW orders", () => {
   assert.deepEqual(filter.paymentStatus, FTW_PENDING_FILTER);
 });
 
-test("pending orders with the former five-minute expiry are extended to seven minutes", () => {
+test("pending orders with the former seven-minute expiry are extended to ten minutes", () => {
   const filter = buildFtwPaymentExpiryExtensionFilter();
   assert.deepEqual(filter.paymentStatus, FTW_PENDING_FILTER);
   assert.deepEqual(filter.createdAt, { $type: "date" });
   assert.equal(
     buildFtwPaymentExpiryPipeline()[0].$set.paymentExpiresAt.$dateAdd.amount,
-    7,
+    10,
   );
 });

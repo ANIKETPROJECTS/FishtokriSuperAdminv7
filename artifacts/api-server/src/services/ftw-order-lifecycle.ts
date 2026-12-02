@@ -29,7 +29,7 @@ export function isFtwPaymentOnHold(order: any): boolean {
 }
 
 /**
- * Persist one absolute seven-minute payment window for pending FTW orders.
+ * Persist one absolute ten-minute payment window for pending FTW orders.
  * Explicit payment failures are cleaned up immediately and do not use this window.
  */
 export async function ensureFtwPaymentExpiryDates(ordersCollection: any): Promise<void> {
