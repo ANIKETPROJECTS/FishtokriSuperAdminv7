@@ -24,19 +24,6 @@ const masterAdminNavItems = [
     ],
   },
   {
-    href: "/vendor-management",
-    label: "Vendor Management",
-    icon: Handshake,
-    children: [
-      { href: "/vendor-management", label: "Overview", icon: Handshake },
-      { href: "/vendors", label: "Vendors", icon: Building2 },
-      { href: "/vendor-invoices", label: "Invoices", icon: Receipt },
-      { href: "/vendor-items", label: "Vendor Items", icon: Package },
-      { href: "/vendor-categories", label: "Categories", icon: FolderOpen },
-      { href: "/stock-adjustment", label: "Stock Adjustment", icon: SlidersHorizontal },
-    ],
-  },
-  {
     href: "/inventory",
     label: "Inventory Management",
     icon: Boxes,
@@ -272,7 +259,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     "/dashboard",
     "/hubs",
     "/orders",
-    "/vendor-management",
     "/fish-calculator",
     "/inventory",
     "/banking",
