@@ -312,7 +312,7 @@ async function sendTemplate(
   bodyVars: string[],
   log?: Logger,
   extraVars?: Record<string, string>
-): Promise<void> {
+): Promise<boolean> {
   const logger: Logger = log ?? {
     warn: (o, m) => console.warn(m, o),
     error: (o, m) => console.error(m, o),
@@ -325,7 +325,7 @@ async function sendTemplate(
   if (!apiKey || !phoneId) {
     logger.warn({ templateName }, "[WhatsApp] WABA_API_KEY or WABA_PHONE_ID not set — skipping");
     console.warn(`[WhatsApp] WABA_API_KEY or WABA_PHONE_ID not set — skipping template=${templateName}`);
-    return;
+    return false;
   }
 
   const formattedPhone = formatPhone(phone);
@@ -335,7 +335,7 @@ async function sendTemplate(
       "[WhatsApp] Unrecognised phone format — skipping"
     );
     console.warn(`[WhatsApp] Unrecognised phone format="${phone}" for template=${templateName} — skipping`);
-    return;
+    return false;
   }
 
   // Build named variable object: { body1: "...", body2: "...", … }
@@ -359,7 +359,7 @@ async function sendTemplate(
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
       await attemptSend(templateName, formattedPhone, varsObj, apiKey, phoneId, attempt, logger);
-      return; // success — stop
+      return true; // success — stop
     } catch (err) {
       lastErr = err;
       if (attempt < MAX_RETRIES) {
@@ -380,6 +380,7 @@ async function sendTemplate(
   console.error(
     `[WhatsApp] ALL ${MAX_RETRIES} ATTEMPTS FAILED → template=${templateName} phone=${formattedPhone}. Last error: ${String(lastErr)}`
   );
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -644,19 +645,19 @@ export async function sendOrderDelivered(order: any, log?: Logger): Promise<void
  * Both templates use {{1}} customer name and {{2}} order ID.
  * Admark IDs: failed 930749953366474, success 1721820035974283.
  */
-export async function sendFtwPaymentFailed(order: any, log?: Logger): Promise<void> {
-  await sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_failed", log);
+export async function sendFtwPaymentFailed(order: any, log?: Logger): Promise<boolean> {
+  return sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_failed", log);
 }
 
-export async function sendFtwPaymentSuccess(order: any, log?: Logger): Promise<void> {
-  await sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_success", log);
+export async function sendFtwPaymentSuccess(order: any, log?: Logger): Promise<boolean> {
+  return sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_success", log);
 }
 
 async function sendFtwPaymentOutcome(
   order: any,
   templateName: "fishtokri_ftw_payment_failed" | "fishtokri_ftw_payment_success",
   log?: Logger,
-): Promise<void> {
+): Promise<boolean> {
   const orderId =
     (String(order.orderId ?? "").trim() ||
       `ORD-${String(order._id).slice(-6).toUpperCase()}`).replace(/^#+/, "");
@@ -665,7 +666,7 @@ async function sendFtwPaymentOutcome(
       { orderId, templateName },
       "[WhatsApp] Skipping FTW payment template for a non-FTW order",
     );
-    return;
+    return false;
   }
 
   const phone = String(order.phone ?? "").trim();
@@ -674,17 +675,15 @@ async function sendFtwPaymentOutcome(
       { orderId, templateName },
       "[WhatsApp] FTW order has no phone — skipping payment notification",
     );
-    return;
+    return false;
   }
-
-  if (isDuplicate(orderId, templateName)) return;
 
   console.log(
     `[WhatsApp] FTW payment notification → template=${templateName} orderId=${orderId} ` +
     `customer=${order.customerName} phone=${phone}`,
   );
 
-  await sendTemplate(
+  return sendTemplate(
     templateName,
     phone,
     [

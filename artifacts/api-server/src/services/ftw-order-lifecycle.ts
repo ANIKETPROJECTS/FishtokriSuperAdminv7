@@ -14,9 +14,11 @@ import {
   FTW_FAILED_FILTER,
   FTW_PENDING_FILTER,
 } from "./ftw-order-lifecycle-policy.mjs";
+import { sendFtwPaymentFailed, sendFtwPaymentSuccess } from "./whatsapp.js";
 
 const FTW_CLEANUP_REASONS = ["payment_failed", "payment_timeout"];
 const WALLET_REFUND_PROCESSING_LEASE_MS = 5 * 60 * 1000;
+const FTW_PAYMENT_WHATSAPP_LEASE_MS = 60 * 1000;
 
 export function isFtwOrder(order: any): boolean {
   const orderId = String(order?.orderId ?? "").trim().replace(/^#+/, "").toUpperCase();
@@ -43,6 +45,124 @@ export async function ensureFtwPaymentExpiryDates(ordersCollection: any): Promis
     buildFtwPaymentExpiryExtensionFilter(),
     expiryPipeline,
   );
+}
+
+async function sendFtwPaymentOutcomeOnce(
+  orders: any,
+  order: any,
+  outcome: "failed" | "success",
+): Promise<void> {
+  const isFailed = outcome === "failed";
+  const claimField = isFailed
+    ? "ftwPaymentFailedWhatsappClaimedAt"
+    : "ftwPaymentSuccessWhatsappClaimedAt";
+  const sentField = isFailed
+    ? "ftwPaymentFailedWhatsappSentAt"
+    : "ftwPaymentSuccessWhatsappSentAt";
+  const currentStatusFilter = isFailed
+    ? FTW_FAILED_FILTER
+    : { $in: [/^completed$/i, /^paid$/i] };
+  const now = new Date();
+  const filter: Record<string, any> = {
+    _id: order._id,
+    orderId: { $regex: "^#*FTW", $options: "i" },
+    isDeleted: { $ne: true },
+    paymentStatus: currentStatusFilter,
+    [sentField]: { $exists: false },
+    $or: [
+      { [claimField]: { $exists: false } },
+      { [claimField]: { $lte: new Date(now.getTime() - FTW_PAYMENT_WHATSAPP_LEASE_MS) } },
+    ],
+  };
+  if (isFailed) {
+    filter.paymentExpiresAt = { $gt: now };
+  } else {
+    // FTW settlement is accepted only inside the ten-minute checkout window.
+    // The extra minute lets the five-second poll safely catch the boundary.
+    filter.createdAt = {
+      $gte: new Date(now.getTime() - (FTW_PAYMENT_TIMEOUT_MINUTES + 1) * 60 * 1000),
+    };
+  }
+
+  const claimed = await orders.findOneAndUpdate(
+    filter,
+    { $set: { [claimField]: now } },
+    { returnDocument: "before" },
+  );
+  if (!claimed) return;
+
+  try {
+    const sent = isFailed
+      ? await sendFtwPaymentFailed(claimed, logger)
+      : await sendFtwPaymentSuccess(claimed, logger);
+    if (!sent) {
+      logger.warn(
+        { orderId: claimed.orderId, outcome },
+        "FTW payment WhatsApp notification failed; will retry after the lease",
+      );
+      return;
+    }
+    await orders.updateOne(
+      { _id: claimed._id, [claimField]: now },
+      {
+        $set: { [sentField]: new Date() },
+        $unset: { [claimField]: "" },
+      },
+    );
+  } catch (err) {
+    // Keep the claim timestamp as a retry lease; the sweep will retry after it expires.
+    logger.error(
+      { err, orderId: claimed.orderId, outcome },
+      "FTW payment WhatsApp notification threw; will retry after the lease",
+    );
+  }
+}
+
+async function notifyRecentFtwPaymentOutcomes(orders: any): Promise<void> {
+  const now = new Date();
+  const recentSuccessCutoff = new Date(
+    now.getTime() - (FTW_PAYMENT_TIMEOUT_MINUTES + 1) * 60 * 1000,
+  );
+  const phoneFilter = { phone: { $exists: true, $nin: [null, ""] } };
+  const commonProjection = {
+    _id: 1,
+    orderId: 1,
+    customerName: 1,
+    phone: 1,
+    paymentStatus: 1,
+    createdAt: 1,
+    paymentExpiresAt: 1,
+    ftwPaymentFailedWhatsappClaimedAt: 1,
+    ftwPaymentFailedWhatsappSentAt: 1,
+    ftwPaymentSuccessWhatsappClaimedAt: 1,
+    ftwPaymentSuccessWhatsappSentAt: 1,
+  };
+
+  const [failedOrders, successfulOrders] = await Promise.all([
+    orders.find({
+      orderId: { $regex: "^#*FTW", $options: "i" },
+      isDeleted: { $ne: true },
+      ...phoneFilter,
+      paymentStatus: FTW_FAILED_FILTER,
+      paymentExpiresAt: { $gt: now },
+      ftwPaymentFailedWhatsappSentAt: { $exists: false },
+    }).project(commonProjection).limit(100).toArray(),
+    orders.find({
+      orderId: { $regex: "^#*FTW", $options: "i" },
+      isDeleted: { $ne: true },
+      ...phoneFilter,
+      paymentStatus: { $in: [/^completed$/i, /^paid$/i] },
+      createdAt: { $gte: recentSuccessCutoff },
+      ftwPaymentSuccessWhatsappSentAt: { $exists: false },
+    }).project(commonProjection).limit(100).toArray(),
+  ]);
+
+  for (const order of failedOrders) {
+    await sendFtwPaymentOutcomeOnce(orders, order, "failed");
+  }
+  for (const order of successfulOrders) {
+    await sendFtwPaymentOutcomeOnce(orders, order, "success");
+  }
 }
 
 async function softDeleteFtwPaymentOrder(
@@ -232,6 +352,7 @@ export async function runFtwPaymentLifecycleSweep(): Promise<void> {
     const orders = conn.db.collection("orders");
 
     await ensureFtwPaymentExpiryDates(orders);
+    await notifyRecentFtwPaymentOutcomes(orders);
 
     const projection = {
       _id: 1,
