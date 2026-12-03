@@ -26,7 +26,7 @@ import iconEdit from "@/assets/icon-edit.png";
 import iconDelete from "@/assets/icon-delete.png";
 import { isPaymentStatusPaid, paymentStatusDisplayLabel } from "@/lib/invoice-payment-status.mjs";
 import * as XLSX from "xlsx";
-import { filterCustomerRecords, toCustomerExportRow } from "@/lib/customer-export.mjs";
+import { toCustomerExportRow } from "@/lib/customer-export.mjs";
 
 function MaskIcon({ src, color = "#1A56DB", className = "w-4 h-4" }: { src: string; color?: string; className?: string }) {
   return (
@@ -84,12 +84,20 @@ interface CustomersResponse {
   limit: number;
 }
 
-async function fetchCustomers(params: {
+interface CustomerListFilters {
   search?: string;
   sort?: string;
+  wallet?: "all" | "has" | "none";
+  orders?: "all" | "has" | "none";
+  email?: "all" | "yes" | "no";
+  address?: "all" | "yes" | "no";
+  joinedFrom?: string;
+  joinedTo?: string;
+}
+
+async function fetchCustomers(params: CustomerListFilters & {
   page?: number;
   limit?: number;
-  wallet?: "all" | "has" | "none";
 }): Promise<CustomersResponse> {
   const base = getBase();
   const qs = new URLSearchParams();
@@ -98,6 +106,11 @@ async function fetchCustomers(params: {
   if (params.page) qs.set("page", String(params.page));
   if (params.limit) qs.set("limit", String(params.limit));
   if (params.wallet && params.wallet !== "all") qs.set("wallet", params.wallet);
+  if (params.orders && params.orders !== "all") qs.set("orders", params.orders);
+  if (params.email && params.email !== "all") qs.set("email", params.email);
+  if (params.address && params.address !== "all") qs.set("address", params.address);
+  if (params.joinedFrom) qs.set("joinedFrom", params.joinedFrom);
+  if (params.joinedTo) qs.set("joinedTo", params.joinedTo);
   const res = await fetch(`${base}/api/customers?${qs.toString()}`, {
     headers: { Authorization: `Bearer ${getToken()}` },
   });
@@ -105,7 +118,7 @@ async function fetchCustomers(params: {
   return res.json();
 }
 
-async function fetchAllCustomers(params: { search?: string; sort?: string }): Promise<Customer[]> {
+async function fetchAllCustomers(params: CustomerListFilters): Promise<Customer[]> {
   const limit = 100;
   const firstPage = await fetchCustomers({ ...params, page: 1, limit });
   const totalPages = Math.ceil(Math.max(firstPage.total, firstPage.customers.length) / limit);
@@ -373,7 +386,18 @@ export default function Customers() {
     );
   }, [searchTimeout]);
 
-  const queryKey = [...CUSTOMERS_QUERY_KEY, debouncedSearch, sort, page, filterWallet];
+  const queryKey = [
+    ...CUSTOMERS_QUERY_KEY,
+    debouncedSearch,
+    sort,
+    page,
+    filterOrders,
+    filterEmail,
+    filterAddr,
+    filterWallet,
+    filterJoinedFrom,
+    filterJoinedTo,
+  ];
 
   const { data, isLoading } = useQuery({
     queryKey,
@@ -382,26 +406,20 @@ export default function Customers() {
       sort,
       page,
       limit: LIMIT,
+      orders: filterOrders,
+      email: filterEmail,
+      address: filterAddr,
       wallet: filterWallet,
+      joinedFrom: filterJoinedFrom,
+      joinedTo: filterJoinedTo,
     }),
-    refetchInterval: 1000,
+    refetchInterval: filterOrders === "all" ? 1000 : 15_000,
   });
 
   const customers = data?.customers ?? [];
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
-
-  const filteredCustomers = useMemo(() => {
-    return filterCustomerRecords(customers, {
-      filterOrders,
-      filterEmail,
-      filterAddr,
-      filterWallet,
-      filterJoinedFrom,
-      filterJoinedTo,
-      sort,
-    });
-  }, [customers, filterOrders, filterEmail, filterAddr, filterWallet, filterJoinedFrom, filterJoinedTo, sort]);
+  const filteredCustomers = customers;
 
   const deleteMutation = useMutation({
     mutationFn: deleteCustomer,
@@ -447,16 +465,17 @@ export default function Customers() {
       setIsExportPasswordDialogOpen(false);
       setExportPassword("");
 
-      const allCustomers = await fetchAllCustomers({ search: debouncedSearch, sort });
-      const exportCustomers = filterCustomerRecords(allCustomers, {
-        filterOrders,
-        filterEmail,
-        filterAddr,
-        filterWallet,
-        filterJoinedFrom,
-        filterJoinedTo,
+      const allCustomers = await fetchAllCustomers({
+        search: debouncedSearch,
         sort,
+        orders: filterOrders,
+        email: filterEmail,
+        address: filterAddr,
+        wallet: filterWallet,
+        joinedFrom: filterJoinedFrom,
+        joinedTo: filterJoinedTo,
       });
+      const exportCustomers = allCustomers;
 
       const worksheet = XLSX.utils.aoa_to_sheet([
         ["Full Name", "Phone"],

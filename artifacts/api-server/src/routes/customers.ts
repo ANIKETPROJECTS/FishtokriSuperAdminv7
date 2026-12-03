@@ -356,12 +356,21 @@ router.get("/", async (req: ScopedRequest, res) => {
       page = "1",
       limit = "20",
       wallet,
+      orders: orderFilter = "all",
+      email: emailFilter = "all",
+      address: addressFilter = "all",
+      joinedFrom,
+      joinedTo,
     } = req.query as Record<string, string>;
 
     const filter: Record<string, any> = {};
+    const andClauses: Record<string, any>[] = [];
     if (search) {
-      const regex = new RegExp(search, "i");
-      filter.$or = [{ name: regex }, { email: regex }, { phone: regex }];
+      const escapedSearch = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (escapedSearch) {
+        const regex = new RegExp(escapedSearch, "i");
+        andClauses.push({ $or: [{ name: regex }, { email: regex }, { phone: regex }] });
+      }
     }
     if (wallet === "has" || wallet === "none") {
       const numericWalletBalance = {
@@ -376,6 +385,36 @@ router.get("/", async (req: ScopedRequest, res) => {
         ? { $gt: [numericWalletBalance, 0] }
         : { $lte: [numericWalletBalance, 0] };
     }
+    if (emailFilter === "yes") {
+      filter.email = { $regex: "\\S" };
+    } else if (emailFilter === "no") {
+      andClauses.push({
+        $or: [
+          { email: { $exists: false } },
+          { email: null },
+          { email: { $regex: "^\\s*$" } },
+        ],
+      });
+    }
+    if (addressFilter === "yes") {
+      filter["addresses.0"] = { $exists: true };
+    } else if (addressFilter === "no") {
+      andClauses.push({
+        $or: [
+          { addresses: { $exists: false } },
+          { addresses: null },
+          { addresses: { $size: 0 } },
+        ],
+      });
+    }
+    const joinedRange: Record<string, Date> = {};
+    if (joinedFrom && /^\d{4}-\d{2}-\d{2}$/.test(joinedFrom)) {
+      joinedRange.$gte = new Date(`${joinedFrom}T00:00:00.000Z`);
+    }
+    if (joinedTo && /^\d{4}-\d{2}-\d{2}$/.test(joinedTo)) {
+      joinedRange.$lte = new Date(`${joinedTo}T23:59:59.999Z`);
+    }
+    if (Object.keys(joinedRange).length) filter.createdAt = joinedRange;
 
     // Apply hub scope: non-master users only see customers who placed at
     // least one order in their sub hubs.
@@ -393,14 +432,9 @@ router.get("/", async (req: ScopedRequest, res) => {
       if (scopeKeys.phones.length) scopeOr.push({ phone: { $in: scopeKeys.phones } });
       if (scopeKeys.emails.length) scopeOr.push({ email: { $in: scopeKeys.emails } });
       if (scopeKeys.objectIds.length) scopeOr.push({ _id: { $in: scopeKeys.objectIds } });
-      const scopeClause = { $or: scopeOr };
-      if (filter.$or) {
-        filter.$and = [{ $or: filter.$or }, scopeClause];
-        delete filter.$or;
-      } else {
-        Object.assign(filter, scopeClause);
-      }
+      andClauses.push({ $or: scopeOr });
     }
+    if (andClauses.length) filter.$and = andClauses;
 
     let sortObj: Record<string, 1 | -1> = { createdAt: -1 };
     if (sort === "name_asc") sortObj = { name: 1 };
@@ -415,6 +449,28 @@ router.get("/", async (req: ScopedRequest, res) => {
     const pageNum = Math.max(1, parseInt(page, 10));
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10)));
     const skip = (pageNum - 1) * limitNum;
+
+    if (orderFilter === "has" || orderFilter === "none") {
+      // Order links are enriched from the separate orders database, so resolve
+      // the order-presence filter before pagination instead of filtering only
+      // the current page.
+      const matchingCustomerDocs = await Customer.find(filter).sort(sortObj).lean();
+      const enriched = await enrichCustomers(
+        matchingCustomerDocs.map(serializeCustomer),
+        req.log,
+      );
+      const matchingCustomers = enriched.filter((customer: any) => {
+        const hasOrders = Array.isArray(customer.orders) && customer.orders.length > 0;
+        return orderFilter === "has" ? hasOrders : !hasOrders;
+      });
+      res.json({
+        customers: matchingCustomers.slice(skip, skip + limitNum),
+        total: matchingCustomers.length,
+        page: pageNum,
+        limit: limitNum,
+      });
+      return;
+    }
 
     const [customers, total] = await Promise.all([
       Customer.find(filter).sort(sortObj).skip(skip).limit(limitNum),
