@@ -638,3 +638,59 @@ export async function sendOrderDelivered(order: any, log?: Logger): Promise<void
     log
   );
 }
+
+/**
+ * Sends payment outcome notifications for FTW storefront orders.
+ * Both templates use {{1}} customer name and {{2}} order ID.
+ * Admark IDs: failed 930749953366474, success 1721820035974283.
+ */
+export async function sendFtwPaymentFailed(order: any, log?: Logger): Promise<void> {
+  await sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_failed", log);
+}
+
+export async function sendFtwPaymentSuccess(order: any, log?: Logger): Promise<void> {
+  await sendFtwPaymentOutcome(order, "fishtokri_ftw_payment_success", log);
+}
+
+async function sendFtwPaymentOutcome(
+  order: any,
+  templateName: "fishtokri_ftw_payment_failed" | "fishtokri_ftw_payment_success",
+  log?: Logger,
+): Promise<void> {
+  const orderId =
+    (String(order.orderId ?? "").trim() ||
+      `ORD-${String(order._id).slice(-6).toUpperCase()}`).replace(/^#+/, "");
+  if (!orderId.toUpperCase().startsWith("FTW")) {
+    (log ?? console).warn(
+      { orderId, templateName },
+      "[WhatsApp] Skipping FTW payment template for a non-FTW order",
+    );
+    return;
+  }
+
+  const phone = String(order.phone ?? "").trim();
+  if (!phone) {
+    (log ?? console).warn(
+      { orderId, templateName },
+      "[WhatsApp] FTW order has no phone — skipping payment notification",
+    );
+    return;
+  }
+
+  if (isDuplicate(orderId, templateName)) return;
+
+  console.log(
+    `[WhatsApp] FTW payment notification → template=${templateName} orderId=${orderId} ` +
+    `customer=${order.customerName} phone=${phone}`,
+  );
+
+  await sendTemplate(
+    templateName,
+    phone,
+    [
+      String(order.customerName ?? "Customer"),
+      orderId,
+    ],
+    log,
+  );
+}

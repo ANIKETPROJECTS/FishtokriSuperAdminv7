@@ -19,6 +19,8 @@ import {
   sendOutForDelivery,
   sendOrderCancelled,
   sendOrderDelivered,
+  sendFtwPaymentFailed,
+  sendFtwPaymentSuccess,
 } from "../services/whatsapp.js";
 import {
   ensureFtwPaymentExpiryDates,
@@ -2399,6 +2401,24 @@ router.put("/:id", async (req: ScopedRequest, res) => {
           }
         } catch (e) {
           req.log.error({ err: e }, "[WhatsApp] Notification error");
+        }
+      })();
+    }
+
+    // FTW payment notifications only fire for the atomic pending → completed
+    // or pending → failed transitions. Failed orders still follow the existing
+    // ten-minute cleanup/refund schedule.
+    if (successfulFtwSettlement || failedFtwPaymentSignal) {
+      const paymentOrderDoc = result as any;
+      (async () => {
+        try {
+          if (successfulFtwSettlement) {
+            await sendFtwPaymentSuccess(paymentOrderDoc, req.log);
+          } else if (failedFtwPaymentSignal) {
+            await sendFtwPaymentFailed(paymentOrderDoc, req.log);
+          }
+        } catch (e) {
+          req.log.error({ err: e }, "[WhatsApp] FTW payment notification error");
         }
       })();
     }
