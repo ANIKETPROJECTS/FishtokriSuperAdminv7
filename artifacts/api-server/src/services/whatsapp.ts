@@ -604,3 +604,37 @@ export async function sendOrderCancelled(order: any, log?: Logger): Promise<void
     log
   );
 }
+
+/**
+ * Fires when an order is marked delivered.
+ * Template: fishtokri_order_delivered (Admark template ID: 2389657585188605)
+ * Variables: {{1}} customer name, {{2}} order ID
+ */
+export async function sendOrderDelivered(order: any, log?: Logger): Promise<void> {
+  const phone = String(order.phone ?? "").trim();
+  if (!phone) {
+    console.warn(`[WhatsApp] Order ${order._id} has no phone field — skipping order_delivered`);
+    return;
+  }
+
+  const orderId =
+    (String(order.orderId ?? "").trim() ||
+      `ORD-${String(order._id).slice(-6).toUpperCase()}`).replace(/^#+/, "");
+  const templateName = "fishtokri_order_delivered";
+
+  if (isDuplicate(orderId, templateName)) return;
+
+  console.log(
+    `[WhatsApp] sendOrderDelivered → orderId=${orderId} customer=${order.customerName} phone=${phone}`
+  );
+
+  await sendTemplate(
+    templateName,
+    phone,
+    [
+      String(order.customerName ?? "Customer"),
+      orderId,
+    ],
+    log
+  );
+}

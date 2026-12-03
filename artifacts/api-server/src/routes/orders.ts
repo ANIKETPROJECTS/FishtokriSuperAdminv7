@@ -14,7 +14,12 @@ import {
 import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { HubUser } from "../db/models/hub-user.js";
-import { sendOrderConfirmed, sendOutForDelivery, sendOrderCancelled } from "../services/whatsapp.js";
+import {
+  sendOrderConfirmed,
+  sendOutForDelivery,
+  sendOrderCancelled,
+  sendOrderDelivered,
+} from "../services/whatsapp.js";
 import {
   ensureFtwPaymentExpiryDates,
   isFtwOrder,
@@ -2389,6 +2394,8 @@ router.put("/:id", async (req: ScopedRequest, res) => {
                 (cancellationReason ?? orderDoc.cancellationReason ?? "").toString().trim(),
             };
             await sendOrderCancelled(cancelDoc, req.log);
+          } else if (newStatus === "delivered") {
+            await sendOrderDelivered(orderDoc, req.log);
           }
         } catch (e) {
           req.log.error({ err: e }, "[WhatsApp] Notification error");
