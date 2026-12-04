@@ -331,8 +331,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
       >
         {/* Brand */}
         <div className="flex justify-center pt-5 pb-1">
-          <div className="w-16 h-12 rounded-lg bg-white flex items-center justify-center flex-shrink-0">
-            <img src="/logo.png" alt="FishTokri" className="w-14 h-10 object-contain" />
+          <div className={`rounded-lg bg-white flex items-center flex-shrink-0 overflow-hidden ${expanded ? "w-[196px] h-12 justify-center px-2" : "w-12 h-11 justify-start"}`}>
+            <img
+              src="/fishtokri-sidebar-logo.svg"
+              alt="FishTokri"
+              className={expanded ? "w-full h-10 object-contain" : "h-10 w-auto max-w-none"}
+            />
           </div>
         </div>
 
