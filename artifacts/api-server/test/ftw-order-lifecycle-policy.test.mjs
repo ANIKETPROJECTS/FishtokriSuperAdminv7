@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildFailedFtwPaymentFilter,
+  buildFailedFtwPaymentExpiryBackfillFilter,
+  buildFailedFtwPaymentExpiryExtensionFilter,
+  buildFailedFtwPaymentExpiryPipeline,
   buildExpiredFtwPaymentFilter,
   buildFtwPaymentExpiryBackfillFilter,
   buildFtwPaymentExpiryExtensionFilter,
   buildFtwPaymentExpiryPipeline,
   canAcceptFtwSettlement,
-  FTW_UNSETTLED_PAYMENT_FILTER,
   FTW_FAILED_FILTER,
+  FTW_FAILED_PAYMENT_GRACE_MINUTES,
   FTW_PAYMENT_TIMEOUT_MINUTES,
   FTW_PENDING_FILTER,
 } from "../src/services/ftw-order-lifecycle-policy.mjs";
@@ -51,12 +54,13 @@ test("failed FTW payment cannot be revived by a later successful settlement", ()
   );
 });
 
-test("failed FTW payments wait for the same ten-minute expiry", () => {
+test("failed FTW payments wait two minutes from when failure is observed", () => {
   const filter = buildFailedFtwPaymentFilter();
   assert.deepEqual(filter.paymentStatus, FTW_FAILED_FILTER);
   assert.deepEqual(filter.isDeleted, { $ne: true });
   assert.deepEqual(filter.paymentExpiresAt, { $type: "date" });
   assert.deepEqual(filter.$expr, { $lte: ["$paymentExpiresAt", "$$NOW"] });
+  assert.equal(FTW_FAILED_PAYMENT_GRACE_MINUTES, 2);
 });
 
 test("pending-payment cleanup remains gated by the ten-minute expiry", () => {
@@ -68,18 +72,46 @@ test("pending-payment cleanup remains gated by the ten-minute expiry", () => {
   assert.deepEqual(pendingFilter.paymentStatus, FTW_PENDING_FILTER);
 });
 
-test("expiry is backfilled for pending and failed FTW orders", () => {
+test("pending payment expiry is backfilled independently", () => {
   const filter = buildFtwPaymentExpiryBackfillFilter();
-  assert.deepEqual(filter.paymentStatus, FTW_UNSETTLED_PAYMENT_FILTER);
-  assert.deepEqual(filter.paymentStatus.$in, [FTW_PENDING_FILTER, FTW_FAILED_FILTER]);
+  assert.deepEqual(filter.paymentStatus, FTW_PENDING_FILTER);
 });
 
-test("pending and failed orders with the former seven-minute expiry are extended to ten minutes", () => {
+test("failed orders without an observed timestamp receive a two-minute expiry", () => {
+  const filter = buildFailedFtwPaymentExpiryBackfillFilter();
+  assert.deepEqual(filter.paymentStatus, FTW_FAILED_FILTER);
+  assert.deepEqual(filter.$or, [
+    { paymentFailureObservedAt: { $exists: false } },
+    { paymentFailureObservedAt: null },
+    { paymentExpiresAt: { $exists: false } },
+    { paymentExpiresAt: null },
+  ]);
+  assert.equal(
+    buildFailedFtwPaymentExpiryPipeline()[0].$set.paymentExpiresAt.$dateAdd.amount,
+    2,
+  );
+});
+
+test("pending orders with the former seven-minute expiry are extended to ten minutes", () => {
   const filter = buildFtwPaymentExpiryExtensionFilter();
-  assert.deepEqual(filter.paymentStatus, FTW_UNSETTLED_PAYMENT_FILTER);
+  assert.deepEqual(filter.paymentStatus, FTW_PENDING_FILTER);
   assert.deepEqual(filter.createdAt, { $type: "date" });
   assert.equal(
     buildFtwPaymentExpiryPipeline()[0].$set.paymentExpiresAt.$dateAdd.amount,
     10,
+  );
+});
+
+test("failed expiry is corrected from the observed failure time", () => {
+  const filter = buildFailedFtwPaymentExpiryExtensionFilter();
+  assert.deepEqual(filter.paymentStatus, FTW_FAILED_FILTER);
+  assert.deepEqual(filter.paymentFailureObservedAt, { $type: "date" });
+  assert.deepEqual(
+    filter.$expr.$ne[1].$dateAdd,
+    {
+      startDate: "$paymentFailureObservedAt",
+      unit: "minute",
+      amount: 2,
+    },
   );
 });

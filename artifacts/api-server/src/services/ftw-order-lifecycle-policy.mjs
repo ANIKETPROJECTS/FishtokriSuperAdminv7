@@ -1,4 +1,5 @@
 export const FTW_PAYMENT_TIMEOUT_MINUTES = 10;
+export const FTW_FAILED_PAYMENT_GRACE_MINUTES = 2;
 
 export const FTW_ORDER_ID_FILTER = { $regex: "^#*FTW", $options: "i" };
 export const FTW_PENDING_FILTER = /^pending$/i;
@@ -11,7 +12,7 @@ export function buildFtwPaymentExpiryBackfillFilter() {
   return {
     orderId: FTW_ORDER_ID_FILTER,
     isDeleted: { $ne: true },
-    paymentStatus: FTW_UNSETTLED_PAYMENT_FILTER,
+    paymentStatus: FTW_PENDING_FILTER,
     $or: [
       { paymentExpiresAt: { $exists: false } },
       { paymentExpiresAt: null },
@@ -23,7 +24,7 @@ export function buildFtwPaymentExpiryExtensionFilter() {
   return {
     orderId: FTW_ORDER_ID_FILTER,
     isDeleted: { $ne: true },
-    paymentStatus: FTW_UNSETTLED_PAYMENT_FILTER,
+    paymentStatus: FTW_PENDING_FILTER,
     createdAt: { $type: "date" },
     $expr: {
       $lt: [
@@ -61,6 +62,72 @@ export function buildFtwPaymentExpiryPipeline() {
             },
             unit: "minute",
             amount: FTW_PAYMENT_TIMEOUT_MINUTES,
+          },
+        },
+      },
+    },
+  ];
+}
+
+export function buildFailedFtwPaymentExpiryBackfillFilter() {
+  return {
+    orderId: FTW_ORDER_ID_FILTER,
+    isDeleted: { $ne: true },
+    paymentStatus: FTW_FAILED_FILTER,
+    $or: [
+      { paymentFailureObservedAt: { $exists: false } },
+      { paymentFailureObservedAt: null },
+      { paymentExpiresAt: { $exists: false } },
+      { paymentExpiresAt: null },
+    ],
+  };
+}
+
+export function buildFailedFtwPaymentExpiryExtensionFilter() {
+  return {
+    orderId: FTW_ORDER_ID_FILTER,
+    isDeleted: { $ne: true },
+    paymentStatus: FTW_FAILED_FILTER,
+    paymentFailureObservedAt: { $type: "date" },
+    paymentExpiresAt: { $type: "date" },
+    $expr: {
+      $ne: [
+        "$paymentExpiresAt",
+        {
+          $dateAdd: {
+            startDate: "$paymentFailureObservedAt",
+            unit: "minute",
+            amount: FTW_FAILED_PAYMENT_GRACE_MINUTES,
+          },
+        },
+      ],
+    },
+  };
+}
+
+export function buildFailedFtwPaymentExpiryPipeline() {
+  const observedAt = {
+    $ifNull: [
+      {
+        $convert: {
+          input: "$paymentFailureObservedAt",
+          to: "date",
+          onError: null,
+          onNull: null,
+        },
+      },
+      "$$NOW",
+    ],
+  };
+  return [
+    {
+      $set: {
+        paymentFailureObservedAt: observedAt,
+        paymentExpiresAt: {
+          $dateAdd: {
+            startDate: observedAt,
+            unit: "minute",
+            amount: FTW_FAILED_PAYMENT_GRACE_MINUTES,
           },
         },
       },

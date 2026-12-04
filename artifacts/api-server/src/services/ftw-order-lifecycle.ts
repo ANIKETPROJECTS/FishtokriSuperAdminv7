@@ -7,6 +7,9 @@ import { getUnrefundedFtwWalletAmount } from "../lib/ftw-wallet-refund.mjs";
 import {
   buildFailedFtwPaymentFilter,
   buildExpiredFtwPaymentFilter,
+  buildFailedFtwPaymentExpiryBackfillFilter,
+  buildFailedFtwPaymentExpiryExtensionFilter,
+  buildFailedFtwPaymentExpiryPipeline,
   buildFtwPaymentExpiryBackfillFilter,
   buildFtwPaymentExpiryExtensionFilter,
   buildFtwPaymentExpiryPipeline,
@@ -32,18 +35,29 @@ export function isFtwPaymentOnHold(order: any): boolean {
 }
 
 /**
- * Persist one absolute ten-minute payment window for pending and failed FTW
- * orders. Both states are cleaned up only after this window expires.
+ * Pending FTW orders use a ten-minute window from creation. Failed orders
+ * receive a two-minute grace period from when the lifecycle sweep first sees
+ * the failure, including when the storefront writes directly to MongoDB.
  */
 export async function ensureFtwPaymentExpiryDates(ordersCollection: any): Promise<void> {
-  const expiryPipeline = buildFtwPaymentExpiryPipeline();
+  const pendingExpiryPipeline = buildFtwPaymentExpiryPipeline();
   await ordersCollection.updateMany(
     buildFtwPaymentExpiryBackfillFilter(),
-    expiryPipeline,
+    pendingExpiryPipeline,
   );
   await ordersCollection.updateMany(
     buildFtwPaymentExpiryExtensionFilter(),
-    expiryPipeline,
+    pendingExpiryPipeline,
+  );
+
+  const failedExpiryPipeline = buildFailedFtwPaymentExpiryPipeline();
+  await ordersCollection.updateMany(
+    buildFailedFtwPaymentExpiryBackfillFilter(),
+    failedExpiryPipeline,
+  );
+  await ordersCollection.updateMany(
+    buildFailedFtwPaymentExpiryExtensionFilter(),
+    failedExpiryPipeline,
   );
 }
 
