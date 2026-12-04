@@ -331,11 +331,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       >
         {/* Brand */}
         <div className="flex justify-center pt-5 pb-1">
-          <div className={`rounded-lg bg-white flex items-center flex-shrink-0 overflow-hidden ${expanded ? "w-[196px] h-12 justify-center px-2" : "w-12 h-11 justify-start"}`}>
+          <div className={`rounded-lg bg-white flex items-center flex-shrink-0 overflow-hidden ${expanded ? "w-[196px] h-12 justify-center px-2" : "w-11 h-11 justify-center"}`}>
             <img
-              src="/fishtokri-sidebar-logo.svg"
+              src={expanded ? "/fishtokri-sidebar-logo.svg" : "/fishtokri-sidebar-icon.svg"}
               alt="FishTokri"
-              className={expanded ? "w-full h-10 object-contain" : "h-10 w-auto max-w-none"}
+              className={expanded ? "w-full h-10 object-contain" : "w-10 h-10 object-contain"}
             />
           </div>
         </div>
