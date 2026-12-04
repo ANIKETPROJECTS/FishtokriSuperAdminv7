@@ -31,6 +31,7 @@ import {
   getWalletPaymentAmount,
   hasNonWalletPayment,
 } from "../lib/wallet-payment-amount.mjs";
+import { applyAtomicWalletDelta } from "../lib/atomic-wallet-delta.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -237,10 +238,10 @@ async function pushWalletTx(
   };
   if (opts?.orderId) txEntry.orderId = opts.orderId;
   if (opts?.orderRef) txEntry.orderRef = opts.orderRef;
-  await cCol.updateOne(
-    { _id: custOid },
-    { $inc: { walletBalance: balanceDelta }, $push: { walletTransactions: txEntry } }
-  );
+  const applied = await applyAtomicWalletDelta(cCol, custOid, balanceDelta, txEntry);
+  if (!applied) {
+    throw new Error("Wallet debit rejected — insufficient balance");
+  }
 }
 
 async function ensureMixedFtwWalletDebit(

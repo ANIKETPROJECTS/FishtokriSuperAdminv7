@@ -7,6 +7,7 @@ import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { customerExportPasswordMatches } from "../lib/customer-export-password.mjs";
 import { addMissingWalletOrderDeductions } from "../lib/wallet-transaction-recovery.mjs";
+import { applyAtomicWalletDelta } from "../lib/atomic-wallet-delta.mjs";
 
 const router: IRouter = Router();
 router.use(requireAuth as any);
@@ -670,17 +671,28 @@ router.patch("/:id/wallet", async (req: ScopedRequest, res) => {
     }
     const customer = await Customer.findById(req.params.id) as any;
     if (!customer) { res.status(404).json({ error: "NotFound", message: "Customer not found" }); return; }
-    const current = Number(customer.walletBalance) || 0;
-    const newBalance = Math.max(0, current + amount);
-    customer.walletBalance = newBalance;
     const txEntry = {
       amount,
       type: amount > 0 ? "credit" : "debit",
       reason: reason?.trim() || (amount > 0 ? "Manual credit" : "Manual debit"),
       createdAt: new Date(),
     };
-    customer.walletTransactions = [...(customer.walletTransactions || []), txEntry];
-    await customer.save();
+    const conn = await getCustomersConnection();
+    const applied = await applyAtomicWalletDelta(
+      conn.db!.collection("customers"),
+      customer._id,
+      amount,
+      txEntry,
+    );
+    if (!applied) {
+      res.status(409).json({
+        error: "InsufficientWalletBalance",
+        message: "Wallet balance is not sufficient for this debit",
+      });
+      return;
+    }
+    const updatedCustomer = await Customer.findById(customer._id).select("walletBalance").lean();
+    const newBalance = Number(updatedCustomer?.walletBalance) || 0;
     req.log?.info({ customerId: req.params.id, delta: amount, newBalance, reason }, "Wallet adjusted");
     res.json({ walletBalance: newBalance });
   } catch (err) {
