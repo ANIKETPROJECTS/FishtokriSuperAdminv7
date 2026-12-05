@@ -168,7 +168,7 @@ router.post("/products", async (req, res) => {
       name, description, category, subCategory, shortCode,
       price, originalPrice, discountPct, unit, weight, grossWeight, netWeight, pieces, serves,
       status, isArchived, imageUrl, limitedStockNote, lowStockThreshold,
-      recipes, sectionId, couponIds, preorderMode,
+      recipes, sectionId, couponIds, preorderMode, quantity,
       preorderAvailability,
     } = req.body;
     if (!name) { res.status(400).json({ error: "ValidationError", message: "Name is required" }); return; }
