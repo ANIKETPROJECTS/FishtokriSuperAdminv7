@@ -3132,7 +3132,6 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved 
   const [netWeight, setNetWeight] = useState("");
   const [pieces, setPieces] = useState("");
   const [serves, setServes] = useState("");
-  const [quantity, setQuantity] = useState("0");
   const [status, setStatus] = useState("available");
   const [isArchived, setIsArchived] = useState(false);
   const [preorderMode, setPreorderMode] = useState<"normal" | "preorder_only">("normal");
@@ -3177,7 +3176,6 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved 
       setNetWeight(product.netWeight ?? "");
       setPieces(product.pieces ?? "");
       setServes(product.serves ?? "");
-      setQuantity(String(product.quantity ?? 0));
       setStatus(product.status ?? "available");
       setIsArchived(product.isArchived === true);
       setPreorderMode(product.preorderMode === "preorder_only" ? "preorder_only" : "normal");
@@ -3212,7 +3210,7 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved 
     } else {
       setName(""); setShortCode(""); setDescription(""); setCategory(""); setSubCategory("");
       setPrice(""); setOriginalPrice(""); setUnit("pack");
-      setGrossWeight(""); setNetWeight(""); setPieces(""); setServes(""); setQuantity("0"); setStatus("available");
+      setGrossWeight(""); setNetWeight(""); setPieces(""); setServes(""); setStatus("available");
       setIsArchived(false); setProductImageUrl(""); setProductImageMode("url"); setRecipes([]);
       setPreorderMode("normal");
       setPreorderAvailability(defaultPreorderAvailability());
@@ -3284,7 +3282,7 @@ function ProductModal({ isOpen, onClose, product, subHubId, categories, onSaved 
       originalPrice: Number(originalPrice) || Number(price) || 0,
       discountPct,
       unit, grossWeight, netWeight, pieces, serves,
-      quantity: batchesTotal,
+      ...(isEditing ? {} : { quantity: batchesTotal }),
       status, isArchived, imageUrl,
       lowStockThreshold: Number(lowStockThreshold) || 0,
       preorderMode,
