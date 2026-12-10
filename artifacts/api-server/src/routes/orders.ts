@@ -1335,6 +1335,10 @@ router.post("/", async (req: ScopedRequest, res) => {
       ? Math.max(0, Number(totalIn))
       : Math.max(0, subTotalNum - discountNum + slotChargeNum + deliveryChargeNum);
 
+    const ORDER_DEDUCT_STATUSES = new Set(["pending", "confirmed", "out_for_delivery", "delivered", "takeaway"]);
+    const shouldDeductOnCreate =
+      ORDER_DEDUCT_STATUSES.has(String(status || "pending")) && !!subHubId;
+
     const orderDoc: any = {
       customerId: resolvedCustomerId ?? undefined,
       customerName: effectiveCustomerName,
@@ -1398,6 +1402,7 @@ router.post("/", async (req: ScopedRequest, res) => {
       timeslotEnd: timeslotEnd ?? undefined,
       createdAt: new Date(),
       updatedAt: new Date(),
+      ...(shouldDeductOnCreate ? { inventoryDeducted: true } : {}),
     };
     const walletUsed = getWalletPaymentAmount(orderDoc.payments, walletUsedInput);
     if (walletUsed > 0) orderDoc.walletUsed = walletUsed;
@@ -1533,20 +1538,8 @@ router.post("/", async (req: ScopedRequest, res) => {
     orderDoc.orderId = await generateOrderId(conn.db);
     const result = await conn.db.collection(COLLECTION).insertOne(orderDoc);
 
-    // Sync inventory (deduct stock for active orders).
-    // Pre-claim the order with inventoryDeducted=true BEFORE calling applyOrderInventoryOnCreate.
-    // This prevents the background deduction job from racing between the insert and the flag
-    // being set — without this guard, both the POST handler and the background job could both
-    // see inventoryDeducted=false and each deduct independently, causing a double deduction.
-    const ORDER_DEDUCT_STATUSES = new Set(["pending", "confirmed", "out_for_delivery", "delivered", "takeaway"]);
-    const shouldDeductOnCreate = ORDER_DEDUCT_STATUSES.has(String(orderDoc.status)) && !!orderDoc.subHubId;
-    if (shouldDeductOnCreate) {
-      await conn.db.collection(COLLECTION).updateOne(
-        { _id: result.insertedId },
-        { $set: { inventoryDeducted: true } }
-      );
-      orderDoc.inventoryDeducted = true;
-    }
+    // Sync inventory (deduct stock for active orders). The claim is stored in
+    // the insert above, so recovery workers never see this order as unclaimed.
     try {
       req.log.info({ orderId: String(result.insertedId), subHubId: orderDoc.subHubId, status: orderDoc.status, itemCount: (orderDoc.items ?? []).length }, "order create: calling applyOrderInventoryOnCreate");
       const deducted = await applyOrderInventoryOnCreate({
