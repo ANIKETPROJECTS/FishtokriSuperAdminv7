@@ -16,3 +16,5 @@
 - [Admark template variables in chats](admark-chat-template-rendering.md) — Admark messages can carry `variables.bodyN`; resolve them against raw template text and avoid displaying unresolved tokens.
 - [Customer delivery zones](customer-delivery-zones.md) — zones are independent from pincodes and should be assigned manually to customer addresses.
 - [Combo manual availability](combo-manual-availability.md) — keep the admin's manual enablement separate from stock-based sellability so restocking cannot undo a deliberate disable.
+- [Recharts series in fragments vanish](recharts-react19-fragments.md) — recharts 2.15 + React 19 silently drops `<Bar>/<Area>` wrapped in `<>…</>`; use conditional direct children.
+- [Business Analytics owner rules](business-analytics-rules.md) — FTS vs FTW definitions, whole-history default, visual-first with customer/product/category drill-downs.

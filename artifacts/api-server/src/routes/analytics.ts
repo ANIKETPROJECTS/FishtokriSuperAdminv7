@@ -2,368 +2,291 @@ import { Router } from "express";
 import mongoose from "mongoose";
 import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
+import { SubHub } from "../db/models/sub-hub.js";
 import { requireAuth } from "../middlewares/auth.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
+import { computeAnalytics, istParts } from "../lib/analytics-engine.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
 router.use(loadScope as any);
 
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
-const MAX_ORDERS = 50_000;
+const MAX_ORDERS = 60_000;
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+const FTW_REGEX = new RegExp("^#*FTW", "i");
 
-const istShift = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS);
-const dayKey = (d: Date) => istShift(d).toISOString().slice(0, 10);
-const round = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-const pct = (cur: number, prev: number) => (prev > 0 ? round(((cur - prev) / prev) * 100) : cur > 0 ? 100 : 0);
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function parseRange(from: string, to: string) {
-  const end = to ? new Date(`${to}T23:59:59.999+05:30`) : new Date();
-  const start = from ? new Date(`${from}T00:00:00+05:30`) : new Date(end.getTime() - 29 * DAY_MS);
-  return { start, end };
+const ORDER_PROJECTION = {
+  orderId: 1, createdAt: 1, status: 1, paymentStatus: 1, total: 1, discount: 1, slotCharge: 1, deliveryCharge: 1,
+  paidAmount: 1, customerId: 1, customerName: 1, phone: 1, subHubName: 1, subHubId: 1, payments: 1, paymentMode: 1,
+  timeslotLabel: 1, deliveryType: 1, scheduleType: 1, isExpress: 1, cancellationReason: 1, cancelReason: 1,
+  "items.productId": 1, "items.name": 1, "items.price": 1, "items.quantity": 1, "items.unit": 1, "items.imageUrl": 1,
+} as const;
+
+// ── Product catalog (id → category) with a short cache ──────────────────
+type CatalogEntry = { category: string; name: string; imageUrl: string };
+const catalogCache = new Map<string, { at: number; map: Map<string, CatalogEntry> }>();
+
+async function getCatalog(req: ScopedRequest): Promise<Map<string, CatalogEntry>> {
+  const scope = req.scope;
+  const cacheKey = !scope || scope.isMaster ? "all" : [...scope.subHubIds].sort().join(",");
+  const hit = catalogCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.map;
+
+  const filter: any = !scope || scope.isMaster ? {} : { _id: { $in: scope.subHubIds.map((id) => new mongoose.Types.ObjectId(id)) } };
+  const hubs: any[] = await SubHub.find(filter, { dbName: 1 }).lean();
+  const map = new Map<string, CatalogEntry>();
+  await Promise.all(
+    hubs.filter((h) => h.dbName).map(async (h) => {
+      try {
+        const conn = await getSubHubDbConnection(h.dbName);
+        const docs = await conn.db!.collection("products")
+          .find({}, { projection: { name: 1, category: 1, imageUrl: 1 } }).toArray();
+        for (const d of docs) {
+          map.set(String(d._id), {
+            category: String(d.category || "").trim() || "Uncategorised",
+            name: String(d.name || ""),
+            imageUrl: typeof d.imageUrl === "string" ? d.imageUrl : "",
+          });
+        }
+      } catch {
+        /* a sub hub DB that cannot be read only affects category labels */
+      }
+    }),
+  );
+  catalogCache.set(cacheKey, { at: Date.now(), map });
+  return map;
 }
 
-function orderKind(o: any): string {
-  const src = String(o.source || "");
-  if (/^ftw|storefront|web|app/i.test(src)) return "Storefront (FTW)";
-  if (src === "admin_manual") return "Admin / Phone";
-  return src ? src : "Other";
+function scopeClauses(req: ScopedRequest): any[] | null {
+  const scope = req.scope;
+  if (!scope || scope.isMaster) return [];
+  if (scope.subHubIds.length === 0) return null;
+  return [{ subHubId: { $in: scope.subHubIds } }];
 }
 
-function normalizePayMode(o: any): string {
-  const payments: any[] = Array.isArray(o.payments) ? o.payments : [];
-  const raw = payments.length ? String(payments[0]?.mode || "") : String(o.paymentMode || "");
-  const m = raw.replace(/^custom_/i, "").toLowerCase().replace(/[\s_-]+/g, "");
-  if (!m) return "Unspecified";
-  if (m.includes("wallet")) return "Wallet";
-  if (m.includes("cod") || m.includes("cash")) return "Cash / COD";
-  if (m.includes("card")) return "Card";
-  if (["upi", "gpay", "paytm", "phonepe", "bhim", "rzpay", "razorpay"].some((a) => m.includes(a))) return "UPI / Online";
-  return raw;
+async function ordersCollection() {
+  return (await getSubHubDbConnection("orders")).db!.collection("orders");
 }
 
-function customerKey(o: any): string {
-  if (o.customerId) return `id:${o.customerId}`;
-  if (o.phone) return `ph:${String(o.phone).replace(/\D/g, "").slice(-10)}`;
-  return `nm:${o.customerName || "unknown"}`;
+function customerClause(key: string): any | null {
+  if (key.startsWith("id:")) return { customerId: key.slice(3) };
+  if (key.startsWith("ph:")) return { phone: { $regex: `${escapeRegex(key.slice(3))}$` } };
+  if (key.startsWith("nm:")) return { customerName: key.slice(3) };
+  return null;
 }
 
-const LIVE_FAIL = new Set(["failed"]);
-function isCountable(o: any) {
-  // Exclude cancelled and failed/unpaid-online holds from sales.
-  if (o.status === "cancelled") return false;
-  if (LIVE_FAIL.has(String(o.paymentStatus))) return false;
-  if (o.status === "pending" && o.onHold) return false;
-  return true;
-}
+// GET /api/analytics/options  — categories and products for the filter pickers
+router.get("/options", async (req: ScopedRequest, res) => {
+  try {
+    const catalog = await getCatalog(req);
+    const categories = [...new Set([...catalog.values()].map((c) => c.category))].sort();
+    const products = [...catalog.entries()]
+      .map(([key, v]) => ({ key, name: v.name, category: v.category }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ categories, products });
+  } catch (err) {
+    req.log.error({ err }, "Failed to load analytics options");
+    res.status(500).json({ error: "InternalError", message: "Failed to load filter options" });
+  }
+});
 
-// GET /api/analytics/overview?from&to&subHubId&status&category&productId
+// GET /api/analytics/customers/search?q=
+router.get("/customers/search", async (req: ScopedRequest, res) => {
+  try {
+    const term = String(req.query.q ?? "").trim();
+    if (term.length < 2) { res.json({ results: [] }); return; }
+    const scoped = scopeClauses(req);
+    if (scoped === null) { res.json({ results: [] }); return; }
+
+    const rx = new RegExp(escapeRegex(term), "i");
+    const cc = (await getCustomersConnection()).db!.collection("customers");
+    const docs = await cc.find({ $or: [{ name: rx }, { phone: rx }] }, { projection: { name: 1, phone: 1 } }).limit(10).toArray();
+    const ids = docs.map((d) => String(d._id));
+    const orders = await ordersCollection();
+    const stats = ids.length
+      ? await orders.aggregate([
+          { $match: { $and: [{ isDeleted: { $ne: true } }, ...scoped, { customerId: { $in: ids } }, { status: { $ne: "cancelled" } }, { paymentStatus: { $ne: "failed" } }] } },
+          { $group: { _id: "$customerId", orders: { $sum: 1 }, spend: { $sum: "$total" }, last: { $max: "$createdAt" } } },
+        ]).toArray()
+      : [];
+    const byId = new Map(stats.map((s) => [String(s._id), s]));
+    const results = docs.map((d) => {
+      const s = byId.get(String(d._id));
+      return { key: `id:${d._id}`, name: d.name || "Unnamed", phone: d.phone || "", orders: s?.orders ?? 0, spend: Math.round(s?.spend ?? 0), lastOrder: s?.last ?? null };
+    }).sort((a, b) => b.orders - a.orders);
+    res.json({ results });
+  } catch (err) {
+    req.log.error({ err }, "Customer search failed");
+    res.status(500).json({ error: "InternalError", message: "Customer search failed" });
+  }
+});
+
+// GET /api/analytics/overview?from&to&subHubId&status&channel&category&product&customer
+// With no `from`, the whole history of the system is analysed.
 router.get("/overview", async (req: ScopedRequest, res) => {
   try {
-    const scope = req.scope;
     const q = req.query as Record<string, string>;
-    const { start, end } = parseRange(q.from || "", q.to || "");
-    const spanMs = end.getTime() - start.getTime();
-    const prevStart = new Date(start.getTime() - spanMs - 1);
-    const prevEnd = new Date(start.getTime() - 1);
+    const scoped = scopeClauses(req);
+    if (scoped === null) { res.json({ empty: true }); return; }
 
-    const base: any = { isDeleted: { $ne: true } };
-    if (scope && !scope.isMaster) {
-      if (scope.subHubIds.length === 0) {
-        res.json({ empty: true });
-        return;
-      }
-      base.subHubId = { $in: scope.subHubIds };
+    const now = new Date();
+    const end = q.to ? new Date(`${q.to}T23:59:59.999+05:30`) : now;
+    const explicitStart = q.from ? new Date(`${q.from}T00:00:00+05:30`) : null;
+    if (Number.isNaN(end.getTime()) || (explicitStart && Number.isNaN(explicitStart.getTime()))) {
+      res.status(400).json({ error: "ValidationError", message: "Invalid date range" });
+      return;
     }
+    const channel = q.channel === "FTS" || q.channel === "FTW" ? q.channel : "";
+
+    const scopeAnd: any[] = [{ isDeleted: { $ne: true } }, ...scoped];
     if (q.subHubId) {
-      if (base.subHubId && !scope!.subHubIds.includes(q.subHubId)) {
-        res.status(403).json({ error: "Forbidden", message: "Sub hub not in scope" });
+      if (req.scope && !req.scope.isMaster && !req.scope.subHubIds.includes(q.subHubId)) {
+        res.status(403).json({ error: "Forbidden", message: "Sub hub not in your scope" });
         return;
       }
-      base.subHubId = q.subHubId;
+      scopeAnd.push({ subHubId: q.subHubId });
     }
-    if (q.status) base.status = q.status;
+    const channelAnd: any[] = channel === "FTW"
+      ? [{ orderId: { $regex: FTW_REGEX } }]
+      : channel === "FTS" ? [{ orderId: { $not: FTW_REGEX } }] : [];
+    const statusAnd: any[] = q.status ? [{ status: q.status }] : [];
+    const customerAnd: any[] = [];
+    if (q.customer) {
+      const c = customerClause(q.customer);
+      if (!c) { res.status(400).json({ error: "ValidationError", message: "Invalid customer" }); return; }
+      customerAnd.push(c);
+    }
+    const filterAnd = [...scopeAnd, ...channelAnd, ...statusAnd, ...customerAnd];
 
-    const ordersCol = (await getSubHubDbConnection("orders")).db!.collection("orders");
-    const [orders, prevOrders] = await Promise.all([
-      ordersCol.find({ ...base, createdAt: { $gte: start, $lte: end } }).limit(MAX_ORDERS).toArray(),
-      ordersCol.find({ ...base, createdAt: { $gte: prevStart, $lte: prevEnd } }).limit(MAX_ORDERS).toArray(),
+    const orders = await ordersCollection();
+
+    const firstDoc = await orders.find({ $and: scopeAnd }, { projection: { createdAt: 1 } }).sort({ createdAt: 1 }).limit(1).toArray();
+    const systemStart: Date = firstDoc[0]?.createdAt ? new Date(firstDoc[0].createdAt) : now;
+    let rangeStart = explicitStart ?? systemStart;
+    if (rangeStart > end) rangeStart = end;
+
+    const createdRange: any = { $lte: end };
+    if (explicitStart) createdRange.$gte = explicitStart;
+
+    // Previous period (explicit ranges only)
+    let prevStart: Date | null = null;
+    let prevEnd: Date | null = null;
+    if (explicitStart) {
+      const span = end.getTime() - explicitStart.getTime();
+      prevStart = new Date(explicitStart.getTime() - span - 1);
+      prevEnd = new Date(explicitStart.getTime() - 1);
+    }
+
+    const loadOrders = (range: any) =>
+      orders.find({ $and: [...filterAnd, { createdAt: range }] }, { projection: ORDER_PROJECTION as any })
+        .sort({ createdAt: -1 }).allowDiskUse(true).limit(MAX_ORDERS).toArray();
+
+    const historyMatch = { $and: [...scopeAnd, ...channelAnd, { status: { $ne: "cancelled" } }, { paymentStatus: { $ne: "failed" } }] };
+    const hasItemFilter = !!(q.category || q.product);
+
+    const [periodOrders, prevOrders, catalog, historyRaw] = await Promise.all([
+      loadOrders(createdRange),
+      prevStart && prevEnd ? loadOrders({ $gte: prevStart, $lte: prevEnd }) : Promise.resolve([] as any[]),
+      getCatalog(req),
+      orders.aggregate([
+        { $match: historyMatch },
+        { $sort: { createdAt: 1 } },
+        { $group: {
+          _id: "$customerId", name: { $last: "$customerName" }, phone: { $last: "$phone" },
+          first: { $min: "$createdAt" }, last: { $max: "$createdAt" }, count: { $sum: 1 }, spend: { $sum: "$total" },
+          firstOrderId: { $first: "$orderId" },
+        } },
+      ]).toArray(),
     ]);
 
-    // ── Category lookup (items only carry productId) ──
-    const subHubNames = new Set<string>();
-    const wantedIds = new Map<string, Set<string>>();
-    for (const o of orders.concat(prevOrders)) {
-      if (!o.subHubName) continue;
-      subHubNames.add(o.subHubName);
-      for (const it of o.items || []) {
-        if (!it.productId) continue;
-        if (!wantedIds.has(o.subHubName)) wantedIds.set(o.subHubName, new Set());
-        wantedIds.get(o.subHubName)!.add(String(it.productId));
+    const customerHistory = historyRaw
+      .filter((h) => h._id)
+      .map((h) => ({ key: `id:${h._id}`, name: h.name, phone: h.phone, first: h.first, last: h.last, count: h.count, spend: h.spend, firstOrderId: h.firstOrderId }));
+
+    // FTW payment funnel (includes soft-deleted failed checkouts)
+    let ftwFunnel: any = null;
+    if (channel !== "FTS" && !hasItemFilter) {
+      const funnelScope = [...scoped, ...(q.subHubId ? [{ subHubId: q.subHubId }] : []), ...customerAnd];
+      const rows = await orders.aggregate([
+        { $match: { $and: [...funnelScope, { orderId: { $regex: FTW_REGEX } }, { createdAt: createdRange }] } },
+        { $group: { _id: { ps: "$paymentStatus", cl: "$ftwPaymentCleanupReason" }, n: { $sum: 1 }, value: { $sum: "$total" } } },
+      ]).toArray();
+      const f = { attempts: 0, paid: 0, failed: 0, timedOut: 0, awaiting: 0, failedValue: 0, timedOutValue: 0, paidValue: 0 };
+      for (const r of rows) {
+        const ps = String(r._id?.ps ?? "");
+        const cl = String(r._id?.cl ?? "");
+        f.attempts += r.n;
+        if (["paid", "completed", "partial"].includes(ps)) { f.paid += r.n; f.paidValue += r.value || 0; }
+        else if (ps === "failed" && cl === "payment_timeout") { f.timedOut += r.n; f.timedOutValue += r.value || 0; }
+        else if (ps === "failed") { f.failed += r.n; f.failedValue += r.value || 0; }
+        else f.awaiting += r.n;
       }
-    }
-    const categoryOf = new Map<string, string>(); // `${subHub}:${productId}` -> category
-    await Promise.all(
-      [...wantedIds.entries()].map(async ([name, ids]) => {
-        try {
-          const conn = await getSubHubDbConnection(name);
-          const oids = [...ids].flatMap((id) => {
-            try { return [new mongoose.mongo.ObjectId(id)]; } catch { return []; }
-          });
-          const docs = await conn.db!.collection("products")
-            .find({ _id: { $in: oids } }, { projection: { category: 1 } }).toArray();
-          for (const d of docs) categoryOf.set(`${name}:${d._id}`, String(d.category || "Uncategorised"));
-        } catch { /* sub hub db unavailable — items fall back to Uncategorised */ }
-      }),
-    );
-    const catFor = (o: any, it: any) =>
-      categoryOf.get(`${o.subHubName}:${it.productId}`) || "Uncategorised";
-
-    const itemMatches = (o: any, it: any) =>
-      (!q.productId || String(it.productId) === q.productId) &&
-      (!q.category || catFor(o, it) === q.category);
-    const filtering = !!(q.productId || q.category);
-
-    const summarize = (list: any[]) => {
-      let sales = 0, orderCount = 0, itemsSold = 0, discount = 0, delivery = 0, cancelledCount = 0, cancelledValue = 0, cancelledPaid = 0;
-      for (const o of list) {
-        if (filtering && !(o.items || []).some((it: any) => itemMatches(o, it))) continue;
-        if (o.status === "cancelled") {
-          cancelledCount++; cancelledValue += Number(o.total) || 0; cancelledPaid += Number(o.paidAmount) || 0;
-          continue;
-        }
-        if (!isCountable(o)) continue;
-        orderCount++;
-        let lineSales = 0, qty = 0;
-        for (const it of o.items || []) {
-          if (!itemMatches(o, it)) continue;
-          lineSales += (Number(it.price) || 0) * (Number(it.quantity) || 0);
-          qty += Number(it.quantity) || 0;
-        }
-        itemsSold += qty;
-        sales += filtering ? lineSales : Number(o.total) || 0;
-        if (!filtering) {
-          discount += (Number(o.discount) || 0) + (Number(o.extraDiscount) || 0);
-          delivery += (Number(o.deliveryCharge) || 0) + (Number(o.slotCharge) || 0);
-        }
-      }
-      return {
-        sales: round(sales), orders: orderCount, itemsSold: round(itemsSold),
-        aov: orderCount ? round(sales / orderCount) : 0,
-        discount: round(discount), deliveryCharges: round(delivery),
-        cancelledOrders: cancelledCount, cancelledValue: round(cancelledValue), cancelledPaid: round(cancelledPaid),
-      };
-    };
-    const cur = summarize(orders);
-    const prev = summarize(prevOrders);
-
-    // ── Aggregations ──
-    const daily = new Map<string, { date: string; sales: number; orders: number; cancelled: number }>();
-    for (let t = start.getTime(); t <= end.getTime(); t += DAY_MS) {
-      const k = dayKey(new Date(t));
-      daily.set(k, { date: k, sales: 0, orders: 0, cancelled: 0 });
-    }
-    const hourly = Array.from({ length: 24 }, (_, h) => ({ hour: h, orders: 0, sales: 0 }));
-    const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => ({ day: d, orders: 0, sales: 0 }));
-    const products = new Map<string, any>();
-    const categories = new Map<string, { category: string; qty: number; sales: number; orders: number }>();
-    const subHubs = new Map<string, any>();
-    const payModes = new Map<string, { mode: string; orders: number; amount: number }>();
-    const channels = new Map<string, { channel: string; orders: number; sales: number }>();
-    const statuses = new Map<string, number>();
-    const customers = new Map<string, any>();
-    const pairs = new Map<string, { a: string; b: string; count: number }>();
-    const catDaily = new Map<string, Record<string, number>>();
-
-    for (const o of orders) {
-      statuses.set(o.status, (statuses.get(o.status) || 0) + 1);
-      const created = new Date(o.createdAt);
-      const dk = dayKey(created);
-      const matchedItems = (o.items || []).filter((it: any) => itemMatches(o, it));
-      if (filtering && matchedItems.length === 0) continue;
-      const d = daily.get(dk);
-      if (o.status === "cancelled") { if (d) d.cancelled++; continue; }
-      if (!isCountable(o)) continue;
-
-      const orderSales = filtering
-        ? matchedItems.reduce((s: number, it: any) => s + (Number(it.price) || 0) * (Number(it.quantity) || 0), 0)
-        : Number(o.total) || 0;
-      if (d) { d.sales += orderSales; d.orders++; }
-      const ist = istShift(created);
-      hourly[ist.getUTCHours()].orders++; hourly[ist.getUTCHours()].sales += orderSales;
-      weekdays[ist.getUTCDay()].orders++; weekdays[ist.getUTCDay()].sales += orderSales;
-
-      const sh = o.subHubName || "Unassigned";
-      const s = subHubs.get(sh) || { name: sh, orders: 0, sales: 0, cancelled: 0 };
-      s.orders++; s.sales += orderSales; subHubs.set(sh, s);
-
-      const pm = normalizePayMode(o);
-      const p = payModes.get(pm) || { mode: pm, orders: 0, amount: 0 };
-      p.orders++; p.amount += orderSales; payModes.set(pm, p);
-
-      const ch = orderKind(o);
-      const c = channels.get(ch) || { channel: ch, orders: 0, sales: 0 };
-      c.orders++; c.sales += orderSales; channels.set(ch, c);
-
-      const ck = customerKey(o);
-      const cu = customers.get(ck) || {
-        key: ck, id: o.customerId || null, name: o.customerName || "Guest", phone: o.phone || "",
-        orders: 0, spend: 0, items: 0, last: created, products: new Map<string, number>(),
-      };
-      cu.orders++; cu.spend += orderSales;
-      if (created > cu.last) cu.last = created;
-
-      const catsInOrder = new Set<string>();
-      const namesInOrder = new Set<string>();
-      for (const it of matchedItems) {
-        const qty = Number(it.quantity) || 0;
-        const rev = (Number(it.price) || 0) * qty;
-        const pk = String(it.productId || it.name);
-        const row = products.get(pk) || { productId: it.productId || null, name: it.name, unit: it.unit || "", qty: 0, sales: 0, orders: 0, byDay: {} as Record<string, number> };
-        row.qty += qty; row.sales += rev; row.orders++;
-        row.byDay[dk] = (row.byDay[dk] || 0) + qty;
-        products.set(pk, row);
-        const cat = catFor(o, it);
-        const ca = categories.get(cat) || { category: cat, qty: 0, sales: 0, orders: 0 };
-        ca.qty += qty; ca.sales += rev; categories.set(cat, ca);
-        catsInOrder.add(cat);
-        const cd = catDaily.get(dk) || {}; cd[cat] = (cd[cat] || 0) + rev; catDaily.set(dk, cd);
-        namesInOrder.add(it.name);
-        cu.items += qty;
-        cu.products.set(it.name, (cu.products.get(it.name) || 0) + qty);
-        cu.cats = cu.cats || new Map<string, number>();
-        cu.cats.set(cat, (cu.cats.get(cat) || 0) + rev);
-      }
-      customers.set(ck, cu);
-      for (const cat of catsInOrder) categories.get(cat)!.orders++;
-      const names = [...namesInOrder].sort();
-      if (names.length <= 12) {
-        for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
-          const key = `${names[i]}||${names[j]}`;
-          const pr = pairs.get(key) || { a: names[i], b: names[j], count: 0 };
-          pr.count++; pairs.set(key, pr);
-        }
-      }
-    }
-    // cancelled per sub hub
-    for (const o of orders) if (o.status === "cancelled") {
-      const s = subHubs.get(o.subHubName || "Unassigned");
-      if (s) s.cancelled++;
+      ftwFunnel = { ...f, successRate: f.attempts ? Math.round((f.paid / f.attempts) * 1000) / 10 : 0 };
     }
 
-    // Product demand trend vs previous period
-    const prevQty = new Map<string, number>();
-    for (const o of prevOrders) {
-      if (!isCountable(o)) continue;
-      for (const it of o.items || []) {
-        if (!itemMatches(o, it)) continue;
-        const k = String(it.productId || it.name);
-        prevQty.set(k, (prevQty.get(k) || 0) + (Number(it.quantity) || 0));
-      }
-    }
-    const productRows = [...products.entries()].map(([k, p]) => {
-      const pq = prevQty.get(k) || 0;
-      return { productId: p.productId, name: p.name, unit: p.unit, qty: round(p.qty), sales: round(p.sales), orders: p.orders,
-        prevQty: round(pq), change: pct(p.qty, pq), avgPerDay: round(p.qty / Math.max(1, daily.size)) };
-    });
-    const catRows = [...categories.values()].map((c) => ({ ...c, qty: round(c.qty), sales: round(c.sales) }));
-
-    // ── Customer analytics (period) + lifecycle (all time) ──
-    const allTime = await ordersCol.aggregate([
-      { $match: { ...base, status: { $ne: "cancelled" }, createdAt: { $lte: end } } },
-      { $group: {
-        _id: { $ifNull: ["$customerId", { $ifNull: ["$phone", "$customerName"] }] },
-        cid: { $first: "$customerId" }, phone: { $first: "$phone" }, name: { $first: "$customerName" },
-        first: { $min: "$createdAt" }, last: { $max: "$createdAt" }, count: { $sum: 1 }, spend: { $sum: "$total" },
-      } },
-    ]).toArray();
-    const firstSeen = new Map<string, Date>();
-    for (const a of allTime) {
-      const key = a.cid ? `id:${a.cid}` : a.phone ? `ph:${String(a.phone).replace(/\D/g, "").slice(-10)}` : `nm:${a.name || "unknown"}`;
-      firstSeen.set(key, a.first);
-    }
-    let newCust = 0, returning = 0;
-    for (const cu of customers.values()) {
-      const fs = firstSeen.get(cu.key);
-      if (fs && fs < start) returning++; else newCust++;
-    }
-    const nowMs = Date.now();
-    const lifecycle = { active: 0, atRisk: 0, inactive: 0, likelyToBuyAgain: 0 };
-    const likelyList: any[] = [];
-    for (const a of allTime) {
-      const days = (nowMs - new Date(a.last).getTime()) / DAY_MS;
-      if (days <= 30) lifecycle.active++; else if (days <= 60) lifecycle.atRisk++; else lifecycle.inactive++;
-      if (a.count >= 2) {
-        const avgGap = (new Date(a.last).getTime() - new Date(a.first).getTime()) / DAY_MS / (a.count - 1);
-        if (avgGap > 0 && days >= avgGap * 0.8 && days <= avgGap * 2.5) {
-          lifecycle.likelyToBuyAgain++;
-          likelyList.push({ name: a.name || "Guest", phone: a.phone || "", orders: a.count, avgGapDays: round(avgGap), daysSinceLast: Math.round(days), lastOrder: a.last, spend: round(a.spend || 0) });
-        }
-      }
-    }
-    likelyList.sort((x, y) => y.spend - x.spend);
-
-    const custRows = [...customers.values()].map((c) => {
-      const topProduct = [...c.products.entries()].sort((a: any, b: any) => b[1] - a[1])[0];
-      const topCategory = c.cats ? [...c.cats.entries()].sort((a: any, b: any) => b[1] - a[1])[0] : null;
-      return { id: c.id, name: c.name, phone: c.phone, orders: c.orders, spend: round(c.spend),
-        aov: round(c.spend / c.orders), items: round(c.items), lastOrder: c.last,
-        topProduct: topProduct?.[0] || "—", topCategory: topCategory?.[0] || "—" };
-    }).sort((a, b) => b.spend - a.spend);
-    const freq = { one: 0, twoToThree: 0, fourPlus: 0 };
-    for (const c of custRows) { if (c.orders === 1) freq.one++; else if (c.orders <= 3) freq.twoToThree++; else freq.fourPlus++; }
-
-    // ── Wallet snapshot ──
-    let wallet = { totalBalance: 0, customersWithBalance: 0, totalCustomers: 0 };
+    // Wallet snapshot + registered customers
+    let wallet: any = null;
     try {
       const cc = (await getCustomersConnection()).db!.collection("customers");
-      const w = await cc.aggregate([{ $group: { _id: null, total: { $sum: "$walletBalance" }, withBal: { $sum: { $cond: [{ $gt: ["$walletBalance", 0] }, 1, 0] } }, n: { $sum: 1 } } }]).toArray();
-      if (w[0]) wallet = { totalBalance: round(w[0].total || 0), customersWithBalance: w[0].withBal, totalCustomers: w[0].n };
+      const w = await cc.aggregate([{ $group: {
+        _id: null, total: { $sum: "$walletBalance" },
+        withBalance: { $sum: { $cond: [{ $gt: ["$walletBalance", 0] }, 1, 0] } }, registered: { $sum: 1 },
+      } }]).toArray();
+      if (w[0]) wallet = { totalBalance: Math.round(w[0].total || 0), customersWithBalance: w[0].withBalance, registered: w[0].registered };
     } catch { /* wallet snapshot is optional */ }
 
-    const sortedProducts = [...productRows].sort((a, b) => b.sales - a.sales);
-    const dailyArr = [...daily.values()].map((d) => ({ ...d, sales: round(d.sales) }));
-    const busiest = [...dailyArr].sort((a, b) => b.orders - a.orders)[0];
-    const slowest = [...dailyArr].sort((a, b) => a.orders - b.orders)[0];
-    const peakHour = [...hourly].sort((a, b) => b.orders - a.orders)[0];
+    // Demand-trend windows
+    const trend = explicitStart && prevStart && prevEnd
+      ? { label: "vs the previous period", curStart: explicitStart, curEnd: end, prevStart, prevEnd }
+      : {
+          label: "last 30 days vs the 30 days before",
+          curStart: new Date(end.getTime() - 30 * DAY_MS), curEnd: end,
+          prevStart: new Date(end.getTime() - 60 * DAY_MS), prevEnd: new Date(end.getTime() - 30 * DAY_MS - 1),
+        };
+
+    const result = computeAnalytics({
+      orders: periodOrders,
+      prevOrders,
+      filters: { category: q.category || undefined, product: q.product || undefined, customerKey: q.customer || undefined },
+      ctx: {
+        catalog, now, rangeStart, rangeEnd: end, allTime: !explicitStart, explicitStart: !!explicitStart,
+        hasCompare: !!explicitStart, trend, customerHistory, ftwFunnel, wallet,
+      },
+    });
+
+    let customerProfile: any = null;
+    if (q.customer?.startsWith("id:")) {
+      try {
+        const cc = (await getCustomersConnection()).db!.collection("customers");
+        const doc = await cc.findOne({ _id: new mongoose.Types.ObjectId(q.customer.slice(3)) } as any);
+        if (doc) {
+          const addresses: any[] = Array.isArray(doc.addresses) ? doc.addresses : [];
+          customerProfile = {
+            name: doc.name || "", phone: doc.phone || "", email: doc.email || "", since: doc.createdAt ?? null,
+            walletBalance: Number(doc.walletBalance) || 0,
+            areas: [...new Set(addresses.map((a) => String(a?.area || "").trim()).filter(Boolean))].slice(0, 4),
+            addressCount: addresses.length,
+          };
+        }
+      } catch { /* profile is optional */ }
+    }
 
     res.json({
-      range: { from: dayKey(start), to: dayKey(end), previousFrom: dayKey(prevStart), previousTo: dayKey(prevEnd) },
-      truncated: orders.length >= MAX_ORDERS,
-      kpis: { current: cur, previous: prev, change: {
-        sales: pct(cur.sales, prev.sales), orders: pct(cur.orders, prev.orders), aov: pct(cur.aov, prev.aov), itemsSold: pct(cur.itemsSold, prev.itemsSold) } },
-      daily: dailyArr,
-      hourly: hourly.map((h) => ({ ...h, sales: round(h.sales) })),
-      weekdays: weekdays.map((w) => ({ ...w, sales: round(w.sales) })),
-      busiestDay: busiest || null, slowestDay: slowest || null, peakHour: peakHour?.orders ? peakHour : null,
-      subHubs: [...subHubs.values()].map((s) => ({ ...s, sales: round(s.sales), aov: s.orders ? round(s.sales / s.orders) : 0 })).sort((a, b) => b.sales - a.sales),
-      paymentModes: [...payModes.values()].map((p) => ({ ...p, amount: round(p.amount) })).sort((a, b) => b.amount - a.amount),
-      channels: [...channels.values()].map((c) => ({ ...c, sales: round(c.sales) })),
-      statuses: [...statuses.entries()].map(([status, count]) => ({ status, count })),
-      products: {
-        top: sortedProducts.slice(0, 50),
-        byQty: [...productRows].sort((a, b) => b.qty - a.qty).slice(0, 50),
-        gaining: productRows.filter((p) => p.change > 0 && p.prevQty > 0).sort((a, b) => b.change - a.change).slice(0, 10),
-        losing: productRows.filter((p) => p.change < 0).sort((a, b) => a.change - b.change).slice(0, 10),
-        newlyActive: productRows.filter((p) => p.prevQty === 0).sort((a, b) => b.sales - a.sales).slice(0, 10),
-        total: productRows.length,
+      meta: {
+        systemStart: istParts(systemStart).day,
+        from: istParts(rangeStart).day,
+        to: istParts(end).day,
+        allTime: !explicitStart,
+        compareFrom: prevStart ? istParts(prevStart).day : null,
+        compareTo: prevEnd ? istParts(prevEnd).day : null,
+        truncated: periodOrders.length >= MAX_ORDERS,
+        generatedAt: now.toISOString(),
       },
-      categories: catRows.sort((a, b) => b.sales - a.sales),
-      categoryDaily: [...catDaily.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date, ...v })),
-      boughtTogether: [...pairs.values()].sort((a, b) => b.count - a.count).slice(0, 10),
-      customers: {
-        activeInPeriod: custRows.length, new: newCust, returning, frequency: freq, lifecycle,
-        repeatRate: custRows.length ? round((returning / custRows.length) * 100) : 0,
-        top: custRows.slice(0, 25), likelyToBuyAgain: likelyList.slice(0, 25),
-        avgOrdersPerCustomer: custRows.length ? round(cur.orders / custRows.length) : 0,
-        avgSpendPerCustomer: custRows.length ? round(cur.sales / custRows.length) : 0,
-      },
-      wallet,
-      filterOptions: {
-        categories: [...new Set([...categories.keys()])].sort(),
-        products: sortedProducts.slice(0, 200).filter((p) => p.productId).map((p) => ({ id: p.productId, name: p.name })),
-      },
+      customerProfile,
+      ...result,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to build analytics overview");
