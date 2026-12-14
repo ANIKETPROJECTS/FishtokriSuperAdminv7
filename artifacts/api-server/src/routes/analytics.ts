@@ -22,6 +22,8 @@ const ORDER_PROJECTION = {
   orderId: 1, createdAt: 1, status: 1, paymentStatus: 1, total: 1, discount: 1, slotCharge: 1, deliveryCharge: 1,
   paidAmount: 1, customerId: 1, customerName: 1, phone: 1, subHubName: 1, subHubId: 1, payments: 1, paymentMode: 1,
   timeslotLabel: 1, deliveryType: 1, scheduleType: 1, isExpress: 1, cancellationReason: 1, cancelReason: 1,
+  assignedDeliveryPersonId: 1, assignedDeliveryPersonName: 1, deliveryAssignedAt: 1, deliveryPickedUpAt: 1,
+  deliveryDeliveredAt: 1, deliveryArea: 1, dueAmount: 1, walletUsed: 1,
   "items.productId": 1, "items.name": 1, "items.price": 1, "items.quantity": 1, "items.unit": 1, "items.imageUrl": 1,
 } as const;
 

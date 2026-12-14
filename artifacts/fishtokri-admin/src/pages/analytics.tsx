@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import {
-  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX,
+  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX, Truck,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { TimingTab } from "@/components/analytics/TimingTab";
 import { ProductsTab } from "@/components/analytics/ProductsTab";
 import { CategoriesTab } from "@/components/analytics/CategoriesTab";
 import { CustomersTab } from "@/components/analytics/CustomersTab";
+import { DeliveryTab } from "@/components/analytics/DeliveryTab";
 import { DetailDrawer } from "@/components/analytics/DetailDrawer";
 import type { Channel, DetailTarget, TabId } from "@/components/analytics/types";
 import {
@@ -29,6 +30,7 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
   { id: "products", label: "Products", icon: Package },
   { id: "categories", label: "Categories", icon: Layers },
   { id: "customers", label: "Customers", icon: Users },
+  { id: "delivery", label: "Delivery", icon: Truck },
 ];
 
 const STATUSES = ["pending", "confirmed", "out_for_delivery", "delivered", "takeaway", "cancelled"];
@@ -268,7 +270,7 @@ export default function Analytics() {
           </p>
         )}
 
-        {noOrders && (
+        {noOrders && tab !== "delivery" && (
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white py-16 text-center">
             <p className="text-sm text-slate-500">No orders match this period and these filters.</p>
             <div className="flex gap-2">
@@ -278,7 +280,7 @@ export default function Analytics() {
           </div>
         )}
 
-        {tabProps && !noOrders && (
+        {tabProps && (!noOrders || tab === "delivery") && (
           <div className={isFetching ? "opacity-60 transition-opacity" : "transition-opacity"}>
             {tab === "overview" && <OverviewTab {...tabProps} />}
             {tab === "channels" && <ChannelsTab {...tabProps} />}
@@ -286,6 +288,7 @@ export default function Analytics() {
             {tab === "products" && <ProductsTab {...tabProps} />}
             {tab === "categories" && <CategoriesTab {...tabProps} />}
             {tab === "customers" && <CustomersTab {...tabProps} />}
+            {tab === "delivery" && <DeliveryTab {...tabProps} />}
             <p className="mt-6 text-center text-[11px] text-slate-400">
               Revenue counts delivered, confirmed, pending and takeaway orders; cancelled orders and failed online payments are excluded. Times are India time.
               Product page views and cart activity are not tracked by the system.
