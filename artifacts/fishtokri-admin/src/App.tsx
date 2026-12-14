@@ -37,6 +37,7 @@ import BankingPayments from "@/pages/banking-payments";
 import RazorpayPayments from "@/pages/razorpay-payments";
 import DeliveryReport from "@/pages/delivery-report";
 import DeliveryReportPerson from "@/pages/delivery-report-person";
+import Analytics from "@/pages/analytics";
 import DayEndReport from "@/pages/day-end-report";
 import WastageReport from "@/pages/wastage-report";
 import FishCalculatorPrice from "@/pages/fish-calculator-price";
@@ -307,6 +308,10 @@ function App() {
             </Route>
             <Route path="/fish-calculator/config">
               <ProtectedRoute component={FishCalculatorConfig} allowedRoles={MASTER_ONLY} />
+            </Route>
+
+            <Route path="/analytics">
+              <ProtectedRoute component={Analytics} allowedRoles={ALL_ADMIN_ROLES} />
             </Route>
 
             {/* Day End Report — all admin roles */}
