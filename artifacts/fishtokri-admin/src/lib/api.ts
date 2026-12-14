@@ -1,5 +1,7 @@
 function getToken() { return localStorage.getItem("fishtokri_token") || ""; }
 function getBase() { return import.meta.env.BASE_URL?.replace(/\/$/, "") || ""; }
+let analyticsAccess = "";
+export function setAnalyticsAccess(token: string) { analyticsAccess = token; }
 
 export function getCurrentAdmin(): { name: string; email: string } {
   try {
@@ -37,11 +39,17 @@ export async function apiFetch(path: string, opts: RequestInit = {}) {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${getToken()}`,
+      ...(path.startsWith("/api/analytics/") && !path.startsWith("/api/analytics/unlock") && analyticsAccess
+        ? { "X-Analytics-Access": analyticsAccess } : {}),
       ...(opts.headers ?? {}),
     },
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: res.statusText }));
+    if (err.error === "AnalyticsLocked") {
+      analyticsAccess = "";
+      window.dispatchEvent(new Event("analytics-locked"));
+    }
     throw new Error(err.message ?? "Request failed");
   }
   return res.json();

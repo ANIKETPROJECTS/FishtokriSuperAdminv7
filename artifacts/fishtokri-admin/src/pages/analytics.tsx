@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import {
-  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX, Truck,
+  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX, Truck, LockKeyhole,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, setAnalyticsAccess } from "@/lib/api";
 import { Segmented } from "@/components/analytics/ui";
 import { OverviewTab } from "@/components/analytics/OverviewTab";
 import { ChannelsTab } from "@/components/analytics/ChannelsTab";
@@ -49,7 +49,56 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
   );
 }
 
-export default function Analytics() {
+export default function AnalyticsGate() {
+  const [unlocked, setUnlocked] = useState(false);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const lock = () => { setAnalyticsAccess(""); setUnlocked(false); setPin(""); queryClient.removeQueries({ queryKey: ["analytics-overview"] }); queryClient.removeQueries({ queryKey: ["analytics-detail"] }); queryClient.removeQueries({ queryKey: ["analytics-options"] }); queryClient.removeQueries({ queryKey: ["analytics-customer-search"] }); };
+    window.addEventListener("analytics-locked", lock);
+    return () => { window.removeEventListener("analytics-locked", lock); setAnalyticsAccess(""); queryClient.removeQueries({ queryKey: ["analytics-overview"] }); queryClient.removeQueries({ queryKey: ["analytics-detail"] }); queryClient.removeQueries({ queryKey: ["analytics-options"] }); queryClient.removeQueries({ queryKey: ["analytics-customer-search"] }); };
+  }, [queryClient]);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!/^\d{6}$/.test(pin) || busy) return;
+    setBusy(true); setError("");
+    try {
+      const result = await apiFetch("/api/analytics/unlock", { method: "POST", body: JSON.stringify({ pin }) });
+      setAnalyticsAccess(result.accessToken);
+      setPin("");
+      setUnlocked(true);
+    } catch (err) {
+      setPin("");
+      setError(err instanceof Error ? err.message : "Unable to unlock Business Analytics.");
+    } finally { setBusy(false); }
+  };
+
+  if (unlocked) return <Analytics />;
+  return (
+    <div className="flex min-h-full items-center justify-center bg-[#F4F6FA] px-4 py-12" style={{ fontFamily: "Poppins, sans-serif" }}>
+      <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-sm">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#162B4D] text-white"><LockKeyhole className="h-5 w-5" /></div>
+        <h1 className="mt-4 text-lg font-bold text-[#162B4D]">Business Analytics</h1>
+        <p className="mt-1 text-sm text-slate-500">Enter your six-digit PIN to continue.</p>
+        <label htmlFor="analytics-pin" className="sr-only">Six-digit PIN</label>
+        <input id="analytics-pin" type="password" inputMode="numeric" autoComplete="off" maxLength={6} value={pin}
+          onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
+          className="mt-6 h-12 w-full rounded-xl border border-slate-300 text-center text-xl tracking-[0.5em] text-[#162B4D] outline-none focus:border-blue-500"
+          placeholder="••••••" autoFocus />
+        {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
+        <Button type="submit" disabled={pin.length !== 6 || busy} className="mt-4 h-11 w-full bg-[#162B4D] hover:bg-[#243e68]">
+          {busy ? "Checking…" : "Unlock analytics"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+function Analytics() {
   const now = new Date();
   const today = istDay(now);
   const thisMonth = istMonth(now);

@@ -4,11 +4,14 @@ import { getSubHubDbConnection } from "../db/sub-hub-connections.js";
 import { getCustomersConnection } from "../db/customers-connection.js";
 import { SubHub } from "../db/models/sub-hub.js";
 import { requireAuth } from "../middlewares/auth.js";
+import { unlockAnalytics, requireAnalyticsPin } from "../middlewares/analytics-pin.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
 import { computeAnalytics, istParts } from "../lib/analytics-engine.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
+router.post("/unlock", unlockAnalytics as any);
+router.use(requireAnalyticsPin as any);
 router.use(loadScope as any);
 
 const DAY_MS = 86_400_000;
