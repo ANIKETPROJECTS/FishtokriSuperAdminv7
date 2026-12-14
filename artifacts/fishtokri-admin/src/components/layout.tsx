@@ -559,7 +559,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </button>
 
           {/* Mobile inline brand — hidden for delivery (page injects its own title via slot) */}
-          {!isDelivery && (
+          {!isDelivery && !location.startsWith("/analytics") && (
             <div className="md:hidden flex items-center gap-2 min-w-0">
               <span className="text-sm font-bold text-[#162B4D] truncate">{roleLabel}</span>
             </div>

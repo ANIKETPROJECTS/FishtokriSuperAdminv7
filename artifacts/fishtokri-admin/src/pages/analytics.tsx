@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { createPortal } from "react-dom";
 import {
-  BarChart3, Download, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX,
+  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,6 @@ import { ProductsTab } from "@/components/analytics/ProductsTab";
 import { CategoriesTab } from "@/components/analytics/CategoriesTab";
 import { CustomersTab } from "@/components/analytics/CustomersTab";
 import { DetailDrawer } from "@/components/analytics/DetailDrawer";
-import { exportAnalyticsExcel } from "@/components/analytics/exportExcel";
 import type { Channel, DetailTarget, TabId } from "@/components/analytics/types";
 import {
   FTS_COLOR, FTW_COLOR, istDay, istMonth, lastDayOfMonth, monthsBetween, monthLong, shiftMonth, dateLabel,
@@ -136,6 +136,23 @@ export default function Analytics() {
   const channelText = channel === "ALL" ? "FTS + FTW orders" : channel === "FTS" ? "FTS orders only" : "FTW orders only";
 
   const sel = "h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-blue-400";
+  const headerSlot = document.getElementById("page-header-slot");
+  const headerContent = (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#162B4D] text-white shadow-sm">
+        <BarChart3 className="h-4 w-4" />
+      </span>
+      <div className="min-w-0">
+        <h1 className="truncate text-sm font-bold leading-tight text-[#162B4D]">Business Analytics</h1>
+        <p className="truncate text-[10px] leading-tight text-slate-500">
+          {data?.meta
+            ? `${periodText} · ${rangeText} · ${channelText}`
+            : "Loading the whole business history…"}
+        </p>
+      </div>
+      {isFetching && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />}
+    </div>
+  );
 
   return (
     <div
@@ -143,33 +160,6 @@ export default function Analytics() {
       style={{ fontFamily: "Poppins, sans-serif" }}
     >
       <div className="mx-auto max-w-[1440px] space-y-4">
-        {/* Title */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#162B4D] text-white shadow-sm"><BarChart3 className="h-5 w-5" /></span>
-            <div>
-              <h1 className="text-xl font-bold leading-tight text-[#162B4D]">Business Analytics</h1>
-              <p className="text-xs text-slate-500">
-                {data?.meta
-                  ? `${periodText} · ${rangeText} · ${channelText}`
-                  : "Loading the whole business history…"}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {isFetching && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!tabProps}
-              onClick={() => data && exportAnalyticsExcel(data, data.meta.allTime ? "all-time" : `${data.meta.from}_to_${data.meta.to}`)}
-              className="bg-white"
-            >
-              <Download className="mr-1 h-4 w-4" /> Export Excel
-            </Button>
-          </div>
-        </div>
-
         {/* Filters */}
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
@@ -304,6 +294,7 @@ export default function Analytics() {
         )}
       </div>
 
+      {headerSlot && createPortal(headerContent, headerSlot)}
       <DetailDrawer stack={stack} baseParams={filterParams} push={push} back={back} close={close} />
     </div>
   );
