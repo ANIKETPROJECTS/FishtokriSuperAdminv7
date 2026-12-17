@@ -10,12 +10,12 @@ Operations console for the FishTokri seafood distribution network.
 
 ## How to run on Replit
 
-Two workflows must both be running:
+Install dependencies once, then start both workflows:
 
 | Workflow | Command | Port |
 |---|---|---|
-| **Start API** | `pnpm install && cd artifacts/api-server && pnpm run build && PORT=8080 node --enable-source-maps ./dist/index.mjs` | 8080 |
-| **Start Frontend** | `pnpm install && cd artifacts/fishtokri-admin && PORT=5000 BASE_PATH=/ pnpm run dev` | 5000 |
+| **Start API** | `pnpm install --frozen-lockfile && cd artifacts/api-server && pnpm run build && cd ../.. && PORT=8080 node --enable-source-maps scripts/run-api.mjs` | 8080 |
+| **Start Frontend** | `pnpm install --frozen-lockfile && cd artifacts/fishtokri-admin && PORT=5000 BASE_PATH=/ pnpm run dev` | 5000 |
 
 The frontend proxies `/api` requests to the API at port 8080 (configured in `vite.config.ts`).
 
@@ -24,11 +24,12 @@ The frontend proxies `/api` requests to the API at port 8080 (configured in `vit
 |---|---|
 | `MONGODB_URI` | MongoDB Atlas connection string |
 | `SESSION_SECRET` | Express session signing |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary image uploads |
-| `CLOUDINARY_API_KEY` | Cloudinary image uploads |
-| `CLOUDINARY_API_SECRET` | Cloudinary image uploads |
-| `QZ_CERTIFICATE` | QZ Tray print certificate |
-| `QZ_PRIVATE_KEY` | QZ Tray print signing key |
+| `QZ_CERTIFICATE` | QZ Tray printing |
+| `QZ_PRIVATE_KEY` | QZ Tray printing |
+
+`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `WABA_API_KEY`, `WABA_PHONE_ID`, and
+`CUSTOMER_EXPORT_PASSWORD` enable their respective integrations and protected export.
+`BASE_URL` is optional and controls absolute URLs returned by image uploads.
 
 ## Project structure
 ```
@@ -48,25 +49,7 @@ scripts/
 - The API has **no watch mode** — after editing `api-server/src/`, restart the `Start API` workflow to rebuild and reload.
 - Login requires user accounts seeded in MongoDB (`hub_users` collection).
 
-## Verified working on Replit (2026-07-21)
-
-Both workflows must be running simultaneously:
-
-1. **Start API** — installs deps, builds `artifacts/api-server` with esbuild, starts Express on port 8080.
-   Expected log lines confirming healthy boot:
-   ```
-   INFO: Connected to MongoDB (fishtokri_admin)
-   INFO: Server listening  port: 8080
-   INFO: Connected to sub hub DB  dbName: "orders"
-   ```
-
-2. **Start Frontend** — installs deps, starts Vite dev server on port 5000.
-   Expected output: `VITE v7.x  ready in ...ms`
-
-All required secrets are configured in the Replit Secrets panel:
-`MONGODB_URI`, `SESSION_SECRET`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
-`CLOUDINARY_API_SECRET`, `QZ_CERTIFICATE`, `QZ_PRIVATE_KEY`, `WABA_API_KEY`, `WABA_PHONE_ID`.
-
-The login screen is served at `/` — account type selection (Master Admin / Super Hub / Sub Hub / Delivery Partner). Users must exist in the `hub_users` MongoDB collection.
+The login screen is served at `/` with account type selection (Master Admin / Super Hub /
+Sub Hub / Delivery Partner). Users must exist in the `hub_users` MongoDB collection.
 
 ## User preferences

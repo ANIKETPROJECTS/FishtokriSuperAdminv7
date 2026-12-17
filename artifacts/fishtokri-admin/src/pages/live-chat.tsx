@@ -6,6 +6,7 @@ import {
   Image, Video, FileText, Music2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { parseListResponse } from "@/lib/parse-list-response.mjs";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") || "";
 
@@ -461,7 +462,11 @@ export default function LiveChatPage() {
   // ── Templates (fetch once for body text lookup) ───────────────────────────
   const { data: templatesList = [] } = useQuery<{ name: string; body: string | null; footer: string | null }[]>({
     queryKey: ["live-chat-templates"],
-    queryFn: () => apiFetch("/api/live-chat/templates"),
+    queryFn: async () => parseListResponse(
+      await apiFetch("/api/live-chat/templates"),
+      "templates",
+      ["templates"],
+    ),
     staleTime: 10 * 60 * 1000,
   });
   const templateMap = useMemo(() => {
@@ -471,10 +476,21 @@ export default function LiveChatPage() {
   }, [templatesList]);
 
   // ── Contacts ──────────────────────────────────────────────────────────────
-  const { data: contactsRaw = [], isLoading: loadingContacts, refetch: refetchContacts, isFetching: fetchingContacts } =
+  const {
+    data: contactsRaw = [],
+    isLoading: loadingContacts,
+    isError: contactsFailed,
+    error: contactsError,
+    refetch: refetchContacts,
+    isFetching: fetchingContacts,
+  } =
     useQuery<Contact[]>({
       queryKey: ["live-chat-contacts"],
-      queryFn: () => apiFetch("/api/live-chat/contacts"),
+      queryFn: async () => parseListResponse<Contact>(
+        await apiFetch("/api/live-chat/contacts"),
+        "contacts",
+        ["contacts"],
+      ),
       refetchInterval: 30_000,
     });
 
@@ -508,14 +524,22 @@ export default function LiveChatPage() {
   );
 
   // ── Messages ─────────────────────────────────────────────────────────────
-  const { data: messagesData, isLoading: loadingMessages, refetch: refetchMessages } = useQuery({
+  const {
+    data: messages = [],
+    isLoading: loadingMessages,
+    isError: messagesFailed,
+    error: messagesError,
+    refetch: refetchMessages,
+  } = useQuery<Message[]>({
     queryKey: ["live-chat-messages", selectedNumber],
-    queryFn: () => apiFetch(`/api/live-chat/messages/${selectedNumber}`),
+    queryFn: async () => parseListResponse<Message>(
+      await apiFetch(`/api/live-chat/messages/${selectedNumber}`),
+      "messages",
+      ["messages"],
+    ),
     enabled: !!selectedNumber,
     refetchInterval: 15_000,
   });
-
-  const messages: Message[] = useMemo(() => messagesData?.messages ?? [], [messagesData]);
 
   useEffect(() => {
     initialScrollNumberRef.current = null;
@@ -670,6 +694,16 @@ export default function LiveChatPage() {
               <RefreshCw className="w-5 h-5 animate-spin text-gray-300 mx-auto mb-2" />
               <p className="text-xs text-gray-400">Loading…</p>
             </div>
+          ) : contactsFailed ? (
+            <div className="px-4 py-8 text-center">
+              <AlertCircle className="w-6 h-6 text-red-400 mx-auto mb-2" />
+              <p role="alert" className="text-xs text-red-600">
+                {contactsError instanceof Error ? contactsError.message : "Unable to load WhatsApp contacts."}
+              </p>
+              <button onClick={() => refetchContacts()} className="mt-2 text-xs font-semibold text-[#128C7E] hover:underline">
+                Retry
+              </button>
+            </div>
           ) : tabContacts.length === 0 ? (
             <div className="py-12 text-center">
               <MessageSquare className="w-8 h-8 text-gray-200 mx-auto mb-2" />
@@ -745,6 +779,16 @@ export default function LiveChatPage() {
               {loadingMessages ? (
                 <div className="flex items-center justify-center py-12">
                   <RefreshCw className="w-5 h-5 animate-spin text-gray-400" />
+                </div>
+              ) : messagesFailed ? (
+                <div className="text-center py-12">
+                  <AlertCircle className="w-6 h-6 text-red-400 mx-auto mb-2" />
+                  <p role="alert" className="text-xs text-red-600">
+                    {messagesError instanceof Error ? messagesError.message : "Unable to load messages."}
+                  </p>
+                  <button onClick={() => refetchMessages()} className="mt-2 text-xs font-semibold text-[#128C7E] hover:underline">
+                    Retry
+                  </button>
                 </div>
               ) : messages.length === 0 ? (
                 <div className="text-center py-12">

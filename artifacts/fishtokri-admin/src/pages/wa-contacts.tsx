@@ -5,6 +5,7 @@ import {
   RefreshCw, ChevronDown, Check, ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { parseListResponse } from "@/lib/parse-list-response.mjs";
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") || "";
 function getToken() { return localStorage.getItem("fishtokri_token") || ""; }
@@ -105,9 +106,13 @@ function ContactsTab() {
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(25);
 
-  const { data: contacts = [], isLoading, refetch, isFetching } = useQuery<WaContact[]>({
+  const { data: contacts = [], isLoading, isError, error, refetch, isFetching } = useQuery<WaContact[]>({
     queryKey: ["wa-contacts"],
-    queryFn: () => apiFetch("/api/live-chat/wa-contacts"),
+    queryFn: async () => parseListResponse<WaContact>(
+      await apiFetch("/api/live-chat/wa-contacts"),
+      "contacts",
+      ["contacts"],
+    ),
     refetchInterval: 60_000,
   });
 
@@ -223,6 +228,11 @@ function ContactsTab() {
                 <tr><td colSpan={7} className="py-12 text-center text-gray-400">
                   <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-gray-300" />Loading…
                 </td></tr>
+              ) : isError ? (
+                <tr><td colSpan={7} className="py-12 text-center text-red-600" role="alert">
+                  <p>{error instanceof Error ? error.message : "Unable to load WhatsApp contacts."}</p>
+                  <button onClick={() => refetch()} className="mt-2 font-semibold text-[#128C7E] hover:underline">Retry</button>
+                </td></tr>
               ) : paged.length === 0 ? (
                 <tr><td colSpan={7} className="py-12 text-center text-gray-400">No contacts found</td></tr>
               ) : paged.map(c => (
@@ -326,11 +336,14 @@ function GroupsTab() {
   const [deleteGroup, setDeleteGroup] = useState<WaGroup | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const { data: raw, isLoading, refetch } = useQuery<{ groups: WaGroup[] }>({
+  const { data: groups = [], isLoading, isError, error, refetch } = useQuery<WaGroup[]>({
     queryKey: ["wa-groups"],
-    queryFn: () => apiFetch("/api/live-chat/wa-groups"),
+    queryFn: async () => parseListResponse<WaGroup>(
+      await apiFetch("/api/live-chat/wa-groups"),
+      "groups",
+      ["groups"],
+    ),
   });
-  const groups = raw?.groups ?? [];
 
   const createMutation = useMutation({
     mutationFn: (name: string) =>
@@ -393,6 +406,11 @@ function GroupsTab() {
           </div>
           {isLoading ? (
             <div className="py-10 text-center text-gray-400"><RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-gray-300" />Loading…</div>
+          ) : isError ? (
+            <div className="py-10 text-center text-red-600" role="alert">
+              <p>{error instanceof Error ? error.message : "Unable to load WhatsApp groups."}</p>
+              <button onClick={() => refetch()} className="mt-2 text-xs font-semibold text-[#128C7E] hover:underline">Retry</button>
+            </div>
           ) : groups.length === 0 ? (
             <div className="py-10 text-center text-gray-400">
               <FolderOpen className="w-8 h-8 text-gray-200 mx-auto mb-2" />
@@ -426,11 +444,14 @@ function TagsTab() {
   const [deleteTag, setDeleteTag] = useState<WaTag | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const { data: raw, isLoading, refetch } = useQuery<{ tags: WaTag[] }>({
+  const { data: tags = [], isLoading, isError, error, refetch } = useQuery<WaTag[]>({
     queryKey: ["wa-tags"],
-    queryFn: () => apiFetch("/api/live-chat/wa-tags"),
+    queryFn: async () => parseListResponse<WaTag>(
+      await apiFetch("/api/live-chat/wa-tags"),
+      "tags",
+      ["tags"],
+    ),
   });
-  const tags = raw?.tags ?? [];
 
   const createMutation = useMutation({
     mutationFn: ({ name, color }: { name: string; color: string }) =>
@@ -513,6 +534,11 @@ function TagsTab() {
           </div>
           {isLoading ? (
             <div className="py-10 text-center text-gray-400"><RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-gray-300" />Loading…</div>
+          ) : isError ? (
+            <div className="py-10 text-center text-red-600" role="alert">
+              <p>{error instanceof Error ? error.message : "Unable to load WhatsApp tags."}</p>
+              <button onClick={() => refetch()} className="mt-2 text-xs font-semibold text-[#128C7E] hover:underline">Retry</button>
+            </div>
           ) : tags.length === 0 ? (
             <div className="py-10 text-center text-gray-400">
               <Tags className="w-8 h-8 text-gray-200 mx-auto mb-2" />
