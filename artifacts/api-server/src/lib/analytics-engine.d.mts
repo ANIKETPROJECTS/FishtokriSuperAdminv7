@@ -3,6 +3,7 @@ export function channelOf(order: any): "FTS" | "FTW";
 export function istParts(date: Date | string | number): { day: string; month: string; weekday: number; hour: number };
 export function dayPartOf(hour: number): number;
 export function customerKeyOf(order: any): string;
+export function buildCustomerHealthSegments(history: any[], now?: Date): any[];
 export function isCountableOrder(order: any): boolean;
 export function normalizePayMode(order: any): string;
 export function cancelReasonBucket(text: unknown): string;

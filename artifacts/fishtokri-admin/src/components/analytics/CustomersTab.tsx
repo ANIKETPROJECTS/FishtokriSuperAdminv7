@@ -71,28 +71,65 @@ export function CustomerSearch({ onPick, autoFocus = false }: { onPick: (t: Deta
 
 const favDayLabel = (c: any) => (c.favDay >= 0 ? `${WEEKDAY_SHORT[c.favDay]} · ${c.weekday[c.favDay]} of ${c.orders}` : "—");
 
-export function CustomersTab({ data, open }: TabProps) {
+export function CustomersTab({ data, open, channel, subHubId }: TabProps) {
   const [mode, setMode] = useState<"spend" | "orders">("spend");
   const [segmentId, setSegmentId] = useState<string | null>(null);
   const [segmentSearch, setSegmentSearch] = useState("");
+  const [segmentQuery, setSegmentQuery] = useState("");
+  const [segmentPage, setSegmentPage] = useState(1);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportError, setExportError] = useState("");
   const cu = data.customers;
   const selectedSegment = cu.segments.find((s: any) => s.id === segmentId);
-  const members: any[] = selectedSegment?.members ?? [];
-  const segmentQuery = segmentSearch.trim().toLowerCase();
-  const visibleMembers = members.filter((c: any) =>
-    String(c.name || "").toLowerCase().includes(segmentQuery) || String(c.phone || "").includes(segmentQuery),
-  );
-  const downloadSegment = () => {
-    if (!selectedSegment) return;
-    const blob = new Blob([customerHealthCsv(visibleMembers, selectedSegment.label)], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `customer-health-${selectedSegment.id}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSegmentQuery(segmentSearch.trim().toLowerCase()), 250);
+    return () => window.clearTimeout(timer);
+  }, [segmentSearch]);
+  useEffect(() => setSegmentPage(1), [segmentId, segmentQuery, channel, subHubId]);
+
+  const segmentParams = new URLSearchParams({ page: String(segmentPage) });
+  if (channel !== "ALL") segmentParams.set("channel", channel);
+  if (subHubId) segmentParams.set("subHubId", subHubId);
+  if (segmentQuery) segmentParams.set("search", segmentQuery);
+  const { data: segmentPageData, isFetching: membersFetching, isError: membersError } = useQuery({
+    queryKey: ["analytics-customer-health", segmentId, channel, subHubId, segmentQuery, segmentPage],
+    queryFn: () => apiFetch(`/api/analytics/customers/health/${segmentId}?${segmentParams.toString()}`),
+    enabled: Boolean(segmentId),
+    staleTime: 5 * 60_000,
+    refetchInterval: 5 * 60_000,
+    refetchIntervalInBackground: false,
+  });
+  const visibleMembers: any[] = segmentPageData?.items ?? [];
+  const matchingTotal = segmentPageData?.total ?? 0;
+  const totalPages = segmentPageData?.totalPages ?? 0;
+  const firstVisible = matchingTotal ? (segmentPage - 1) * 50 + 1 : 0;
+  const lastVisible = Math.min(segmentPage * 50, matchingTotal);
+
+  const downloadSegment = async () => {
+    if (!selectedSegment || exportingCsv) return;
+    setExportingCsv(true);
+    setExportError("");
+    try {
+      const exportParams = new URLSearchParams({ export: "true" });
+      if (channel !== "ALL") exportParams.set("channel", channel);
+      if (subHubId) exportParams.set("subHubId", subHubId);
+      const exportSearch = segmentSearch.trim().toLowerCase();
+      if (exportSearch) exportParams.set("search", exportSearch);
+      const exportData = await apiFetch(`/api/analytics/customers/health/${selectedSegment.id}?${exportParams.toString()}`);
+      const blob = new Blob([customerHealthCsv(exportData.items ?? [], selectedSegment.label)], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `customer-health-${selectedSegment.id}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setExportError("CSV download failed. Please try again.");
+    } finally {
+      setExportingCsv(false);
+    }
   };
   const rows: any[] = mode === "spend" ? cu.top : cu.mostFrequent;
   const maxSpend = Math.max(1, ...rows.map((r) => r.spend));
@@ -130,8 +167,8 @@ export function CustomersTab({ data, open }: TabProps) {
           ))}
         </div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-          {cu.segments.map((s: any) => (
-            <button type="button" key={s.id} onClick={() => { setSegmentId(s.id); setSegmentSearch(""); }} aria-pressed={segmentId === s.id} className={`rounded-xl border p-3 text-left transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${segmentId === s.id ? "border-blue-500 bg-blue-50" : "border-slate-200"}`} style={{ borderTop: `3px solid ${SEGMENT_COLORS[s.id]}` }}>
+            {cu.segments.map((s: any) => (
+            <button type="button" key={s.id} onClick={() => { setSegmentPage(1); setSegmentId(s.id); setSegmentSearch(""); setSegmentQuery(""); }} aria-pressed={segmentId === s.id} className={`rounded-xl border p-3 text-left transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${segmentId === s.id ? "border-blue-500 bg-blue-50" : "border-slate-200"}`} style={{ borderTop: `3px solid ${SEGMENT_COLORS[s.id]}` }}>
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{s.label}</div>
               <div className="mt-1 text-2xl font-bold text-[#162B4D]">{num(s.customers)}</div>
               <div className="text-[11px] text-slate-400">{Math.round((s.customers / segTotal) * 100)}% · {inrC(s.spend)} lifetime</div>
@@ -143,20 +180,33 @@ export function CustomersTab({ data, open }: TabProps) {
         {selectedSegment && (
           <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h4 className="font-semibold text-[#162B4D]">{selectedSegment.label} customers</h4><p className="text-xs text-slate-500">{num(visibleMembers.length)} shown of {num(selectedSegment.customers)} · {selectedSegment.hint}</p></div>
+              <div><h4 className="font-semibold text-[#162B4D]">{selectedSegment.label} customers</h4><p className="text-xs text-slate-500">{membersFetching && !segmentPageData ? "Loading customer list…" : `${num(matchingTotal)} matching customers · ${selectedSegment.hint}`}</p></div>
               <div className="flex items-center gap-2">
-                <button type="button" disabled={!visibleMembers.length} onClick={downloadSegment} className="inline-flex items-center gap-1.5 rounded-lg bg-[#162B4D] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"><Download className="h-4 w-4" /> Download CSV</button>
+                <button type="button" disabled={!matchingTotal || exportingCsv} onClick={downloadSegment} className="inline-flex items-center gap-1.5 rounded-lg bg-[#162B4D] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"><Download className="h-4 w-4" /> {exportingCsv ? "Preparing…" : "Download CSV"}</button>
                 <button type="button" aria-label="Close customer list" onClick={() => setSegmentId(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-200"><X className="h-4 w-4" /></button>
               </div>
             </div>
-            <label className="mt-3 block"><span className="sr-only">Search segment customers</span><input value={segmentSearch} onChange={(e) => setSegmentSearch(e.target.value)} placeholder="Search name or phone…" className="h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400" /></label>
-            <p className="mt-2 text-xs text-slate-500">The CSV includes the customers currently shown by your search. Phone numbers come from the latest order and may be missing.</p>
+            <label className="mt-3 block"><span className="sr-only">Search segment customers</span><input value={segmentSearch} onChange={(e) => { setSegmentSearch(e.target.value); setSegmentPage(1); }} placeholder="Search name or phone…" className="h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400" /></label>
+            <p className="mt-2 text-xs text-slate-500">The CSV includes all customers matching your search, across every page. Phone numbers come from the latest order and may be missing.</p>
+            {exportError && <p role="alert" className="mt-2 text-xs text-red-600">{exportError}</p>}
             <div className="mt-3 max-h-96 overflow-auto rounded-lg border border-slate-200 bg-white">
               <table className="w-full min-w-[650px] text-left text-sm">
                 <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr><th className="p-3">Customer</th><th className="p-3">Phone</th><th className="p-3">Orders</th><th className="p-3">Lifetime spend</th><th className="p-3">Last order</th></tr></thead>
                 <tbody>{visibleMembers.map((c: any) => <tr key={c.key} className="border-t border-slate-100"><td className="p-3"><button type="button" onClick={() => open({ type: "customer", key: c.key, name: c.name })} className="font-semibold text-blue-700 hover:underline">{c.name}</button></td><td className="p-3">{c.phone || "—"}</td><td className="p-3">{num(c.orders)}</td><td className="p-3">{inr(c.spend)}</td><td className="p-3">{dateLabel(c.lastOrder)} <span className="text-xs text-slate-400">({c.daysSinceLast} days ago)</span></td></tr>)}</tbody>
               </table>
-              {!visibleMembers.length && <p className="p-6 text-center text-sm text-slate-500">No customers match this search.</p>}
+              {membersFetching && !visibleMembers.length && <p className="p-6 text-center text-sm text-slate-500">Loading customers…</p>}
+              {membersError && <p role="alert" className="p-6 text-center text-sm text-red-600">Could not load customers. Try changing the page or search.</p>}
+              {!membersFetching && !membersError && !visibleMembers.length && <p className="p-6 text-center text-sm text-slate-500">No customers match this search.</p>}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                {matchingTotal ? `Showing ${num(firstVisible)}–${num(lastVisible)} of ${num(matchingTotal)}` : "No customers to show"}
+                {totalPages > 0 ? ` · Page ${num(segmentPage)} of ${num(totalPages)}` : ""}
+              </p>
+              <div className="flex gap-2">
+                <button type="button" disabled={segmentPage <= 1 || membersFetching} onClick={() => setSegmentPage((page) => Math.max(1, page - 1))} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40">Previous</button>
+                <button type="button" disabled={!totalPages || segmentPage >= totalPages || membersFetching} onClick={() => setSegmentPage((page) => Math.min(totalPages, page + 1))} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40">Next</button>
+              </div>
             </div>
           </div>
         )}

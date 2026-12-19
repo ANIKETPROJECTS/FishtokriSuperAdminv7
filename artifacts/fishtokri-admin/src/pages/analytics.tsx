@@ -181,7 +181,7 @@ function Analytics() {
   const back = () => setStack((s) => s.slice(0, -1));
   const close = () => setStack([]);
 
-  const tabProps = data && !data.empty ? { data, channel, open: push, goTab: setTab } : null;
+  const tabProps = data && !data.empty ? { data, channel, subHubId, open: push, goTab: setTab } : null;
   const noOrders = data && !data.empty && data.kpis.current.orders === 0 && data.kpis.current.cancelledOrders === 0;
 
   const periodText = !data?.meta ? "" : data.meta.allTime ? "All time" : "Selected period";

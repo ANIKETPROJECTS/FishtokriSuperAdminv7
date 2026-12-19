@@ -50,6 +50,55 @@ export function customerKeyOf(order) {
   return `nm:${order?.customerName || "unknown"}`;
 }
 
+export function buildCustomerHealthSegments(history, now = new Date()) {
+  const definitions = [
+    { id: "champions", label: "Champions", hint: "5+ orders, last order within 30 days" },
+    { id: "loyal", label: "Loyal", hint: "3+ orders, last order within 60 days; not Champions" },
+    { id: "new", label: "New", hint: "1 order, within 30 days" },
+    { id: "active", label: "Active", hint: "2 orders, last order within 30 days" },
+    { id: "atRisk", label: "At risk", hint: "Last order over 30 to 90 days ago; not Loyal" },
+    { id: "lost", label: "Lost", hint: "Last order over 90 days ago" },
+  ];
+  const segments = new Map(definitions.map((segment) => [
+    segment.id,
+    { ...segment, customers: 0, spend: 0, members: [] },
+  ]));
+  const nowMs = now.getTime();
+
+  for (const customer of history) {
+    const days = (nowMs - new Date(customer.last).getTime()) / DAY_MS;
+    let id;
+    if (customer.count >= 5 && days <= 30) id = "champions";
+    else if (customer.count >= 3 && days <= 60) id = "loyal";
+    else if (customer.count === 1 && days <= 30) id = "new";
+    else if (days <= 30) id = "active";
+    else if (days <= 90) id = "atRisk";
+    else id = "lost";
+
+    const segment = segments.get(id);
+    segment.customers++;
+    segment.spend += num(customer.spend);
+    segment.members.push({
+      key: customer.key,
+      name: customer.name || "Guest",
+      phone: customer.phone || "",
+      orders: customer.count,
+      spend: round(num(customer.spend)),
+      firstOrder: customer.first,
+      lastOrder: customer.last,
+      daysSinceLast: Math.max(0, Math.floor(days)),
+    });
+  }
+
+  return [...segments.values()].map((segment) => ({
+    ...segment,
+    spend: round(segment.spend),
+    members: segment.members.sort((a, b) =>
+      b.spend - a.spend || new Date(b.lastOrder).getTime() - new Date(a.lastOrder).getTime(),
+    ),
+  }));
+}
+
 /** Orders that count as sales: not cancelled and not a failed online payment. */
 export function isCountableOrder(order) {
   if (order?.status === "cancelled") return false;
@@ -516,34 +565,11 @@ export function computeAnalytics({ orders, prevOrders = [], filters = {}, ctx })
   for (const c of customerRows) if (c.orders >= 3 && c.favDay >= 0) favDayDistribution[c.favDay]++;
 
   // Lifecycle / segments from the all-time history rows
-  const segmentDefs = [
-    { id: "champions", label: "Champions", hint: "5+ orders, last order within 30 days" },
-    { id: "loyal", label: "Loyal", hint: "3+ orders, last order within 60 days; not Champions" },
-    { id: "new", label: "New", hint: "1 order, within 30 days" },
-    { id: "active", label: "Active", hint: "2 orders, last order within 30 days" },
-    { id: "atRisk", label: "At risk", hint: "Last order over 30 to 90 days ago; not Loyal" },
-    { id: "lost", label: "Lost", hint: "Last order over 90 days ago" },
-  ];
-  const segments = new Map(segmentDefs.map((s) => [s.id, { ...s, customers: 0, spend: 0, members: [] }]));
+  const segments = buildCustomerHealthSegments(history, now);
   const likely = [];
   const nowMs = now.getTime();
   for (const h of history) {
     const days = (nowMs - new Date(h.last).getTime()) / DAY_MS;
-    let id;
-    if (h.count >= 5 && days <= 30) id = "champions";
-    else if (h.count >= 3 && days <= 60) id = "loyal";
-    else if (h.count === 1 && days <= 30) id = "new";
-    else if (days <= 30) id = "active";
-    else if (days <= 90) id = "atRisk";
-    else id = "lost";
-    const seg = segments.get(id);
-    seg.customers++;
-    seg.spend += num(h.spend);
-    seg.members.push({
-      key: h.key, name: h.name || "Guest", phone: h.phone || "",
-      orders: h.count, spend: round(num(h.spend)), firstOrder: h.first,
-      lastOrder: h.last, daysSinceLast: Math.max(0, Math.floor(days)),
-    });
     if (h.count >= 2) {
       const gap = (new Date(h.last).getTime() - new Date(h.first).getTime()) / DAY_MS / (h.count - 1);
       if (gap > 0 && days >= gap * 0.8 && days <= gap * 2.5) {
@@ -648,7 +674,7 @@ export function computeAnalytics({ orders, prevOrders = [], filters = {}, ctx })
       topTenSharePct: topTenShare,
       frequency: frequencyBuckets.map(({ label, customers: n }) => ({ label, customers: n })),
       favDayDistribution,
-      segments: [...segments.values()].map((s) => ({ ...s, spend: round(s.spend) })),
+      segments,
       totalKnown: history.length,
       top: customerRows.slice(0, 40),
       mostFrequent: [...customerRows].sort((a, b) => b.orders - a.orders || b.spend - a.spend).slice(0, 15),

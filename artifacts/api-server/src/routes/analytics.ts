@@ -6,7 +6,7 @@ import { SubHub } from "../db/models/sub-hub.js";
 import { requireAuth } from "../middlewares/auth.js";
 import { unlockAnalytics, requireAnalyticsPin } from "../middlewares/analytics-pin.js";
 import { loadScope, type ScopedRequest } from "../middlewares/scope.js";
-import { computeAnalytics, istParts } from "../lib/analytics-engine.mjs";
+import { buildCustomerHealthSegments, computeAnalytics, istParts } from "../lib/analytics-engine.mjs";
 
 const router = Router();
 router.use(requireAuth as any);
@@ -17,7 +17,10 @@ router.use(loadScope as any);
 const DAY_MS = 86_400_000;
 const MAX_ORDERS = 60_000;
 const CATALOG_TTL_MS = 5 * 60 * 1000;
+const CUSTOMER_HEALTH_TTL_MS = 6 * 60 * 1000;
+const CUSTOMER_HEALTH_CACHE_MAX = 32;
 const FTW_REGEX = new RegExp("^#*FTW", "i");
+const CUSTOMER_HEALTH_SEGMENTS = new Set(["champions", "loyal", "new", "active", "atRisk", "lost"]);
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -33,6 +36,55 @@ const ORDER_PROJECTION = {
 // ── Product catalog (id → category) with a short cache ──────────────────
 type CatalogEntry = { category: string; name: string; imageUrl: string };
 const catalogCache = new Map<string, { at: number; map: Map<string, CatalogEntry> }>();
+const customerHealthCache = new Map<string, { at: number; segments: any[] }>();
+
+function customerHealthCacheKey(req: ScopedRequest, channel: string, subHubId: string) {
+  const scope = req.scope;
+  const scopeKey = !scope || scope.isMaster ? "master" : [...scope.subHubIds].sort().join(",");
+  return `${scopeKey}|${subHubId || "*"}|${channel || "ALL"}`;
+}
+
+function cacheCustomerHealth(key: string, segments: any[], at = Date.now()) {
+  for (const [cacheKey, entry] of customerHealthCache) {
+    if (at - entry.at >= CUSTOMER_HEALTH_TTL_MS) customerHealthCache.delete(cacheKey);
+  }
+  if (!customerHealthCache.has(key) && customerHealthCache.size >= CUSTOMER_HEALTH_CACHE_MAX) {
+    const oldestKey = customerHealthCache.keys().next().value;
+    if (oldestKey) customerHealthCache.delete(oldestKey);
+  }
+  customerHealthCache.set(key, { at, segments });
+}
+
+async function loadCustomerHealthSegments(
+  scoped: any[],
+  channel: string,
+  subHubId: string,
+  now = new Date(),
+) {
+  const historyMatch = { $and: [
+    { isDeleted: { $ne: true } },
+    ...scoped,
+    ...(subHubId ? [{ subHubId }] : []),
+    ...(channel === "FTW" ? [{ orderId: { $regex: FTW_REGEX } }] : channel === "FTS" ? [{ orderId: { $not: FTW_REGEX } }] : []),
+    { status: { $ne: "cancelled" } },
+    { paymentStatus: { $ne: "failed" } },
+  ] };
+  const raw = await (await ordersCollection()).aggregate([
+    { $match: historyMatch },
+    { $sort: { createdAt: 1 } },
+    { $group: {
+      _id: "$customerId", name: { $last: "$customerName" }, phone: { $last: "$phone" },
+      first: { $min: "$createdAt" }, last: { $max: "$createdAt" }, count: { $sum: 1 }, spend: { $sum: "$total" },
+    } },
+  ]).toArray();
+  const history = raw
+    .filter((row) => row._id)
+    .map((row) => ({
+      key: `id:${row._id}`, name: row.name, phone: row.phone,
+      first: row.first, last: row.last, count: row.count, spend: row.spend,
+    }));
+  return buildCustomerHealthSegments(history, now);
+}
 
 async function getCatalog(req: ScopedRequest): Promise<Map<string, CatalogEntry>> {
   const scope = req.scope;
@@ -126,6 +178,67 @@ router.get("/customers/search", async (req: ScopedRequest, res) => {
   } catch (err) {
     req.log.error({ err }, "Customer search failed");
     res.status(500).json({ error: "InternalError", message: "Customer search failed" });
+  }
+});
+
+// Customer segment pages are served from the overview's cached aggregation.
+// A cache miss computes and caches the all-time history once; paging itself
+// never runs one database query per page.
+router.get("/customers/health/:segmentId", async (req: ScopedRequest, res) => {
+  try {
+    const segmentId = String(req.params.segmentId);
+    if (!CUSTOMER_HEALTH_SEGMENTS.has(segmentId)) {
+      res.status(400).json({ error: "ValidationError", message: "Invalid customer segment" });
+      return;
+    }
+
+    const q = req.query as Record<string, string>;
+    const scoped = scopeClauses(req);
+    if (scoped === null) {
+      res.json({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 });
+      return;
+    }
+    const subHubId = String(q.subHubId || "");
+    if (subHubId && req.scope && !req.scope.isMaster && !req.scope.subHubIds.includes(subHubId)) {
+      res.status(403).json({ error: "Forbidden", message: "Sub hub not in your scope" });
+      return;
+    }
+    const channel = q.channel === "FTS" || q.channel === "FTW" ? q.channel : "";
+    const cacheKey = customerHealthCacheKey(req, channel, subHubId);
+    const cached = customerHealthCache.get(cacheKey);
+    const segments = cached && Date.now() - cached.at < CUSTOMER_HEALTH_TTL_MS
+      ? cached.segments
+      : await loadCustomerHealthSegments(scoped, channel, subHubId);
+    if (!cached || Date.now() - cached.at >= CUSTOMER_HEALTH_TTL_MS) {
+      cacheCustomerHealth(cacheKey, segments);
+    }
+
+    const segment = segments.find((entry: any) => entry.id === segmentId);
+    const search = String(q.search || "").trim().slice(0, 120).toLocaleLowerCase();
+    const matching = (segment?.members ?? []).filter((member: any) =>
+      !search || String(member.name || "").toLocaleLowerCase().includes(search) || String(member.phone || "").includes(search),
+    );
+
+    if (q.export === "true") {
+      res.json({ items: matching, total: matching.length, page: 1, pageSize: matching.length, totalPages: matching.length ? 1 : 0 });
+      return;
+    }
+
+    const pageSize = 50;
+    const requestedPage = Number.parseInt(q.page || "1", 10);
+    const totalPages = Math.ceil(matching.length / pageSize);
+    const page = Math.max(1, Math.min(Number.isFinite(requestedPage) ? requestedPage : 1, Math.max(totalPages, 1)));
+    const start = (page - 1) * pageSize;
+    res.json({
+      items: matching.slice(start, start + pageSize),
+      total: matching.length,
+      page,
+      pageSize,
+      totalPages,
+    });
+  } catch (err) {
+    req.log.error({ err }, "Failed to load customer health segment");
+    res.status(500).json({ error: "InternalError", message: "Failed to load customer list" });
   }
 });
 
@@ -261,6 +374,15 @@ router.get("/overview", async (req: ScopedRequest, res) => {
         hasCompare: !!explicitStart, trend, customerHistory, ftwFunnel, wallet,
       },
     });
+    const healthCacheKey = customerHealthCacheKey(req, channel, q.subHubId || "");
+    cacheCustomerHealth(healthCacheKey, result.customers.segments, now.getTime());
+    const responseResult = {
+      ...result,
+      customers: {
+        ...result.customers,
+        segments: result.customers.segments.map(({ members, ...segment }: any) => segment),
+      },
+    };
 
     let customerProfile: any = null;
     if (q.customer?.startsWith("id:")) {
@@ -291,7 +413,7 @@ router.get("/overview", async (req: ScopedRequest, res) => {
         generatedAt: now.toISOString(),
       },
       customerProfile,
-      ...result,
+      ...responseResult,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to build analytics overview");

@@ -12,6 +12,7 @@ export type AnalyticsData = any;
 export interface TabProps {
   data: AnalyticsData;
   channel: Channel;
+  subHubId?: string;
   open: (target: DetailTarget) => void;
   goTab: (tab: TabId) => void;
 }
