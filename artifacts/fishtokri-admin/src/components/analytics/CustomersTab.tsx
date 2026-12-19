@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search, Loader2, Users, Repeat, Wallet, Crown, UserPlus, IndianRupee } from "lucide-react";
+import { Search, Loader2, Users, Repeat, Wallet, Crown, UserPlus, IndianRupee, Download, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { Card, Segmented, Avatar, Pill, Kpi, BarList, Empty } from "./ui";
 import { WeekdayBars } from "./charts";
@@ -8,6 +8,7 @@ import {
   FTS_COLOR, FTW_COLOR, WEEKDAY_SHORT, WEEKDAY_LONG, DAYPARTS, inr, inrC, num, daysAgo, dateLabel,
 } from "./format";
 import { SEGMENT_COLORS, type TabProps, type DetailTarget } from "./types";
+import { customerHealthCsv } from "./customer-health-csv.mjs";
 
 export function CustomerSearch({ onPick, autoFocus = false }: { onPick: (t: DetailTarget) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState("");
@@ -72,7 +73,27 @@ const favDayLabel = (c: any) => (c.favDay >= 0 ? `${WEEKDAY_SHORT[c.favDay]} · 
 
 export function CustomersTab({ data, open }: TabProps) {
   const [mode, setMode] = useState<"spend" | "orders">("spend");
+  const [segmentId, setSegmentId] = useState<string | null>(null);
+  const [segmentSearch, setSegmentSearch] = useState("");
   const cu = data.customers;
+  const selectedSegment = cu.segments.find((s: any) => s.id === segmentId);
+  const members: any[] = selectedSegment?.members ?? [];
+  const segmentQuery = segmentSearch.trim().toLowerCase();
+  const visibleMembers = members.filter((c: any) =>
+    String(c.name || "").toLowerCase().includes(segmentQuery) || String(c.phone || "").includes(segmentQuery),
+  );
+  const downloadSegment = () => {
+    if (!selectedSegment) return;
+    const blob = new Blob([customerHealthCsv(visibleMembers, selectedSegment.label)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `customer-health-${selectedSegment.id}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
   const rows: any[] = mode === "spend" ? cu.top : cu.mostFrequent;
   const maxSpend = Math.max(1, ...rows.map((r) => r.spend));
   const segTotal = cu.segments.reduce((s: number, x: any) => s + x.customers, 0) || 1;
@@ -102,7 +123,7 @@ export function CustomersTab({ data, open }: TabProps) {
           caption={data.wallet ? `${num(data.wallet.customersWithBalance)} of ${num(data.wallet.registered)} customers` : undefined} />
       </div>
 
-      <Card title="Customer health" subtitle="Every customer who has ever ordered, grouped by how recently and how often they buy (all-time)">
+      <Card title="Customer health" subtitle="Customers with an ID on a valid order, grouped by lifetime order count and time since their last order. Uses all-time history for the selected hub and channel; other filters do not apply.">
         <div className="mb-4 flex h-5 overflow-hidden rounded-full bg-slate-100">
           {cu.segments.map((s: any) => (
             <div key={s.id} title={`${s.label}: ${s.customers}`} style={{ width: `${(s.customers / segTotal) * 100}%`, background: SEGMENT_COLORS[s.id] }} />
@@ -110,14 +131,35 @@ export function CustomersTab({ data, open }: TabProps) {
         </div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           {cu.segments.map((s: any) => (
-            <div key={s.id} className="rounded-xl border border-slate-200 p-3" style={{ borderTop: `3px solid ${SEGMENT_COLORS[s.id]}` }}>
+            <button type="button" key={s.id} onClick={() => { setSegmentId(s.id); setSegmentSearch(""); }} aria-pressed={segmentId === s.id} className={`rounded-xl border p-3 text-left transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${segmentId === s.id ? "border-blue-500 bg-blue-50" : "border-slate-200"}`} style={{ borderTop: `3px solid ${SEGMENT_COLORS[s.id]}` }}>
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{s.label}</div>
               <div className="mt-1 text-2xl font-bold text-[#162B4D]">{num(s.customers)}</div>
               <div className="text-[11px] text-slate-400">{Math.round((s.customers / segTotal) * 100)}% · {inrC(s.spend)} lifetime</div>
               <div className="mt-1.5 text-[10px] leading-tight text-slate-400">{s.hint}</div>
-            </div>
+              <div className="mt-2 text-[11px] font-semibold text-blue-600">View customers →</div>
+            </button>
           ))}
         </div>
+        {selectedSegment && (
+          <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h4 className="font-semibold text-[#162B4D]">{selectedSegment.label} customers</h4><p className="text-xs text-slate-500">{num(visibleMembers.length)} shown of {num(selectedSegment.customers)} · {selectedSegment.hint}</p></div>
+              <div className="flex items-center gap-2">
+                <button type="button" disabled={!visibleMembers.length} onClick={downloadSegment} className="inline-flex items-center gap-1.5 rounded-lg bg-[#162B4D] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"><Download className="h-4 w-4" /> Download CSV</button>
+                <button type="button" aria-label="Close customer list" onClick={() => setSegmentId(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-200"><X className="h-4 w-4" /></button>
+              </div>
+            </div>
+            <label className="mt-3 block"><span className="sr-only">Search segment customers</span><input value={segmentSearch} onChange={(e) => setSegmentSearch(e.target.value)} placeholder="Search name or phone…" className="h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400" /></label>
+            <p className="mt-2 text-xs text-slate-500">The CSV includes the customers currently shown by your search. Phone numbers come from the latest order and may be missing.</p>
+            <div className="mt-3 max-h-96 overflow-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full min-w-[650px] text-left text-sm">
+                <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr><th className="p-3">Customer</th><th className="p-3">Phone</th><th className="p-3">Orders</th><th className="p-3">Lifetime spend</th><th className="p-3">Last order</th></tr></thead>
+                <tbody>{visibleMembers.map((c: any) => <tr key={c.key} className="border-t border-slate-100"><td className="p-3"><button type="button" onClick={() => open({ type: "customer", key: c.key, name: c.name })} className="font-semibold text-blue-700 hover:underline">{c.name}</button></td><td className="p-3">{c.phone || "—"}</td><td className="p-3">{num(c.orders)}</td><td className="p-3">{inr(c.spend)}</td><td className="p-3">{dateLabel(c.lastOrder)} <span className="text-xs text-slate-400">({c.daysSinceLast} days ago)</span></td></tr>)}</tbody>
+              </table>
+              {!visibleMembers.length && <p className="p-6 text-center text-sm text-slate-500">No customers match this search.</p>}
+            </div>
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-5 xl:grid-cols-2">

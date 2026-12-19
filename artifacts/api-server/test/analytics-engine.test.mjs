@@ -193,6 +193,29 @@ test("customer segments and likely-to-reorder come from the all-time history", (
   assert.equal(r.customers.likelyTotal, 1);
   assert.equal(r.customers.likelyToBuyAgain[0].key, "id:c3");
   assert.equal(r.customers.newInPeriod, null, "no new/returning split without an explicit range");
+  for (const segment of r.customers.segments) {
+    assert.equal(segment.members.length, segment.customers);
+    assert.equal(segment.members.reduce((sum, member) => sum + member.spend, 0), segment.spend);
+  }
+  assert.deepEqual(r.customers.segments.find((s) => s.id === "champions").members.map((m) => m.key), ["id:c1"]);
+});
+
+test("customer health boundaries and priority assign each customer exactly once", () => {
+  const now = new Date("2026-04-01T00:00:00Z");
+  const ago = (days) => new Date(now.getTime() - days * 86_400_000);
+  const rows = [
+    ["champion-boundary", 5, 30], ["loyal-priority", 3, 30], ["loyal-boundary", 3, 60],
+    ["new", 1, 30], ["active", 2, 30], ["risk", 2, 30.01],
+    ["risk-boundary", 1, 90], ["lost", 7, 90.01],
+  ].map(([key, count, days]) => ({ key: `id:${key}`, name: key, count, first: ago(100), last: ago(days), spend: 10 }));
+  const r = computeAnalytics({ orders: [], filters: {}, ctx: baseCtx({ now, customerHistory: rows }) });
+  const assigned = Object.fromEntries(r.customers.segments.flatMap((segment) => segment.members.map((member) => [member.key, segment.id])));
+  assert.deepEqual(assigned, {
+    "id:champion-boundary": "champions", "id:loyal-priority": "loyal", "id:loyal-boundary": "loyal",
+    "id:new": "new", "id:active": "active", "id:risk": "atRisk",
+    "id:risk-boundary": "atRisk", "id:lost": "lost",
+  });
+  assert.equal(r.customers.segments.reduce((sum, segment) => sum + segment.customers, 0), rows.length);
 });
 
 test("explicit ranges split new and returning customers and compare with the previous period", () => {

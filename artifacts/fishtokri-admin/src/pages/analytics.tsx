@@ -329,7 +329,7 @@ function Analytics() {
           </div>
         )}
 
-        {tabProps && (!noOrders || tab === "delivery") && (
+        {tabProps && (!noOrders || tab === "delivery" || tab === "customers") && (
           <div className={isFetching ? "opacity-60 transition-opacity" : "transition-opacity"}>
             {tab === "overview" && <OverviewTab {...tabProps} />}
             {tab === "channels" && <ChannelsTab {...tabProps} />}

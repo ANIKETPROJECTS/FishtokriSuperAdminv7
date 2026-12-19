@@ -517,14 +517,14 @@ export function computeAnalytics({ orders, prevOrders = [], filters = {}, ctx })
 
   // Lifecycle / segments from the all-time history rows
   const segmentDefs = [
-    { id: "champions", label: "Champions", hint: "5+ orders, ordered in the last 30 days" },
-    { id: "loyal", label: "Loyal", hint: "3+ orders, ordered in the last 60 days" },
-    { id: "new", label: "New", hint: "First order in the last 30 days" },
-    { id: "active", label: "Active", hint: "Ordered in the last 30 days" },
-    { id: "atRisk", label: "At risk", hint: "Last order 31–90 days ago" },
-    { id: "lost", label: "Lost", hint: "No order for 90+ days" },
+    { id: "champions", label: "Champions", hint: "5+ orders, last order within 30 days" },
+    { id: "loyal", label: "Loyal", hint: "3+ orders, last order within 60 days; not Champions" },
+    { id: "new", label: "New", hint: "1 order, within 30 days" },
+    { id: "active", label: "Active", hint: "2 orders, last order within 30 days" },
+    { id: "atRisk", label: "At risk", hint: "Last order over 30 to 90 days ago; not Loyal" },
+    { id: "lost", label: "Lost", hint: "Last order over 90 days ago" },
   ];
-  const segments = new Map(segmentDefs.map((s) => [s.id, { ...s, customers: 0, spend: 0 }]));
+  const segments = new Map(segmentDefs.map((s) => [s.id, { ...s, customers: 0, spend: 0, members: [] }]));
   const likely = [];
   const nowMs = now.getTime();
   for (const h of history) {
@@ -539,6 +539,11 @@ export function computeAnalytics({ orders, prevOrders = [], filters = {}, ctx })
     const seg = segments.get(id);
     seg.customers++;
     seg.spend += num(h.spend);
+    seg.members.push({
+      key: h.key, name: h.name || "Guest", phone: h.phone || "",
+      orders: h.count, spend: round(num(h.spend)), firstOrder: h.first,
+      lastOrder: h.last, daysSinceLast: Math.max(0, Math.floor(days)),
+    });
     if (h.count >= 2) {
       const gap = (new Date(h.last).getTime() - new Date(h.first).getTime()) / DAY_MS / (h.count - 1);
       if (gap > 0 && days >= gap * 0.8 && days <= gap * 2.5) {
