@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import {
-  BarChart3, Loader2, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX, Truck, LockKeyhole,
+  BarChart3, Loader2, RefreshCw, SlidersHorizontal, LayoutDashboard, GitCompare, Clock, Package, Layers, Users, FilterX, Truck, LockKeyhole,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -139,11 +139,13 @@ function Analytics() {
     return p.toString();
   }, [range, channel, subHubId, status, category, product]);
 
-  const { data, isLoading, isFetching, error } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["analytics-overview", filterParams],
     queryFn: () => apiFetch(`/api/analytics/overview?${filterParams}`),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    refetchIntervalInBackground: false,
   });
 
   const { data: options } = useQuery({
@@ -201,7 +203,17 @@ function Analytics() {
             : "Loading the whole business history…"}
         </p>
       </div>
-      {isFetching && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />}
+      <button
+        type="button"
+        onClick={() => void refetch()}
+        disabled={isFetching}
+        title="Refresh analytics now"
+        aria-label="Refresh analytics now"
+        className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
+      >
+        <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+        <span className="hidden sm:inline">Refresh</span>
+      </button>
     </div>
   );
 
